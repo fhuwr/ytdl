@@ -17,16 +17,17 @@ if missing and not getattr(sys, "frozen", False):  # первый запуск �
         popup("Installation failed. Check the internet connection.")
         sys.exit(1)
 
-from PySide6.QtCore import Qt, QSize, Signal
-from PySide6.QtGui import QIcon, QPixmap, QTextCursor
+from PySide6.QtCore import Qt, QSize, QTimer, Signal
+from PySide6.QtGui import QCursor, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import *
-import config, tools, db, engine
+import config, tools, db, engine, updater
 from engine import CACHE, CODECS, THUMBS, db_lock, local, get_item, save_cache, cleanup
 
 log = tools.get_logger("gui")
 SETTINGS = os.path.join(config.DB_DIR, "gui_settings.json")
 DEFAULTS = {"folder": config.DL_DIR, "parallel": 2, "quality": 1080, "codec": "Auto", "subs": "en,ru",
-            "prefix": "%y%m%d_", "created": True, "modified": True, "newest": True, "tray": True, "autostart": False}
+            "prefix": "%y%m%d_", "created": True, "modified": True, "newest": True, "tray": True, "autostart": False,
+            "thumbs": True, "playlist": "", "cookies": "firefox"}
 QUALITIES = [2160, 1440, 1080, 720, 480, 360]
 
 
@@ -41,6 +42,7 @@ def load_settings():
 def apply_settings(s):
     config.DL_DIR, config.DATE_PREFIX = s["folder"], s["prefix"]
     config.SET_CREATED, config.SET_MODIFIED = s["created"], s["modified"]
+    config.COOKIE_SOURCE = s["cookies"]
     config.MAX_HEIGHT, config.MAX_FPS = 4320, 120  # выбор делается в строке видео
 
 
@@ -60,6 +62,42 @@ def tools_report():
     lines.append(f"ffmpeg: {tools._ffmpeg_age_days():.0f} days old")
     lines.append("cookies: missing" if age is None else f"cookies: {age:.1f} days old")
     return "\n".join(lines)
+
+
+class Status(QStackedWidget):
+    """Текст, а во время загрузки полоса прогресса."""
+    def __init__(self):
+        super().__init__()
+        self.label, self.bar = QLabel(alignment=Qt.AlignCenter), QProgressBar(alignment=Qt.AlignCenter)
+        self.addWidget(self.label)
+        self.addWidget(self.bar)
+
+    def setFormat(self, text):
+        self.label.setText(text.replace(" %p%", ""))
+        self.bar.setFormat(text)
+
+    def format(self): return self.bar.format()
+    def setValue(self, value): self.bar.setValue(value)
+    def value(self): return self.bar.value()
+    def set_active(self, on): self.setCurrentIndex(int(on))
+
+
+def middle(widget):
+    """Виджет обычной высоты по центру ячейки."""
+    widget.setFixedHeight(QPushButton("x").sizeHint().height())
+    cell = QWidget()
+    box = QHBoxLayout(cell)
+    box.setContentsMargins(2, 0, 2, 0)
+    box.addWidget(widget, alignment=Qt.AlignVCenter)
+    return cell
+
+
+def version_line(name):
+    have = tools._normalize_version(name, tools.get_local_versions().get(name))
+    last = tools._normalize_version(name, tools.get_latest_versions(log).get(name))
+    if have and last and have != last:
+        return f'{have} -> <span style="color:#2e9d40">{last}</span>'
+    return f"{have or 'unknown'}  {'up to date' if have and last else ''}"
 
 
 class Stream:
@@ -95,9 +133,31 @@ class Settings(QDialog):
         form.addRow(QLabel("Prefix: %y year, %m month, %d day; empty = no prefix"))
         self.tray = QCheckBox("Close button minimizes to tray", checked=s["tray"])
         self.autostart = QCheckBox("Start with Windows (in tray)", checked=s["autostart"])
-        for w in (self.created, self.modified, self.newest, self.tray, self.autostart):
+        self.thumbs = QCheckBox("Show thumbnails", checked=s["thumbs"])
+        for w in (self.created, self.modified, self.newest, self.tray, self.autostart, self.thumbs):
             form.addRow(w)
-        form.addRow(QLabel(tools_report()))
+        self.playlist = QLineEdit(s["playlist"])
+        self.cookies = QComboBox(editable=True)
+        self.cookies.addItems(["firefox", "chrome", "edge", "brave", "opera", "vivaldi"])
+        self.cookies.setCurrentText(s["cookies"])
+        pick = QPushButton("File...")
+        pick.clicked.connect(lambda: self.cookies.setCurrentText(
+            QFileDialog.getOpenFileName(self, "cookies.txt", "", "*.txt")[0] or self.cookies.currentText()))
+        source = QHBoxLayout()
+        source.addWidget(self.cookies, 1)
+        source.addWidget(pick)
+        form.addRow("Default playlist", self.playlist)
+        form.addRow("Cookies from", source)
+        for name in ("yt-dlp", "deno"):
+            form.addRow(name, QLabel(version_line(name)))
+        age = tools.cookies_age_days()
+        for name, text, code in (("ffmpeg", f"{tools._ffmpeg_age_days():.0f} days old", 3),
+                                 ("cookies", "missing" if age is None else f"{age:.1f} days old", 4)):
+            line, button = QHBoxLayout(), QPushButton("Update")
+            button.clicked.connect(lambda _=False, c=code: self.done(c))
+            line.addWidget(QLabel(text), 1)
+            line.addWidget(button)
+            form.addRow(name, line)
         update = QPushButton("Save and update tools")
         update.clicked.connect(lambda: self.done(2))
         form.addRow(update)
@@ -115,14 +175,15 @@ class Settings(QDialog):
                 "quality": int(self.quality.currentText()), "codec": self.codec.currentText(),
                 "subs": self.subs.text(), "prefix": prefix, "created": self.created.isChecked(),
                 "modified": self.modified.isChecked(), "newest": self.newest.isChecked(),
-                "tray": self.tray.isChecked(), "autostart": self.autostart.isChecked()}
+                "tray": self.tray.isChecked(), "autostart": self.autostart.isChecked(), "thumbs": self.thumbs.isChecked(),
+                "playlist": self.playlist.text().strip(), "cookies": self.cookies.currentText().strip() or "firefox"}
 
 
 class Window(QWidget):
     out = Signal(str)
     fetched = Signal(object)
     progress = Signal(str, int, str)
-    ready = Signal(str)
+    ready = Signal(str, str)
 
     def __init__(self):
         super().__init__()
@@ -133,7 +194,11 @@ class Window(QWidget):
         self.pool = ThreadPoolExecutor(self.s["parallel"])
         self.stopped, self.procs = {}, {}
         self.quitting = False
-        self.updates = QLabel()
+        self.restart = False
+        self.tools_btn, self.app_btn = QPushButton("Update tools"), QPushButton("Update available")
+        self.app_btn.setStyleSheet("background:#2e7d32;color:white;padding:4px 10px")
+        self.tools_btn.hide()
+        self.app_btn.hide()
         self.url = QLineEdit(placeholderText="Video or playlist URL")
         self.fetch_btn, settings_btn = QPushButton("Get info"), QPushButton("Settings")
         self.table = QTableWidget(0, 7)
@@ -155,7 +220,10 @@ class Window(QWidget):
             top.addWidget(w)
         for w in (self.toggle, self.status):
             bottom.addWidget(w)
-        bottom.addWidget(self.updates)
+        for w in (self.tools_btn, self.app_btn, QLabel("v" + updater.current())):
+            bottom.addWidget(w)
+        self.tools_btn.clicked.connect(lambda: self.startup("tools"))
+        self.app_btn.clicked.connect(self.update_app)
         bottom.addStretch()
         remove = QPushButton("Remove selected")
         remove.clicked.connect(self.remove_selected)
@@ -172,10 +240,23 @@ class Window(QWidget):
         sys.stdout = sys.stderr = Stream(self.out)
         tools.setup_logging()
         self.ready.connect(self.on_ready)
+        self.url.setText(self.s["playlist"])
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setStyleSheet("QTableWidget::item:selected{background:rgba(128,128,128,45);color:palette(text)}")
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.context_menu)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.hover)
+        self.timer.start(80)
         self.show_cached()
         self.startup()
 
     def write(self, text):
+        if re.match(r"\[download\]\s+[\d.]+%", text):
+            return  # прогресс виден в таблице
         self.console.moveCursor(QTextCursor.End)
         self.console.insertPlainText(text)
         self.console.ensureCursorVisible()
@@ -198,14 +279,16 @@ class Window(QWidget):
             with open(SETTINGS, "w", encoding="utf-8") as f:
                 json.dump(self.s, f, indent=2)
             self.show_cached()
-            if code == 2:
-                self.startup(update=True)
+            if code in (2, 3, 4):
+                self.startup({2: "tools", 3: "ffmpeg", 4: "cookies"}[code])
+            if not self.url.text():
+                self.url.setText(self.s["playlist"])
 
     def prepare(self):
         if not tools.ensure_tools_exist(log):
             raise RuntimeError("tools missing, see console")
         tools.ensure_fresh_cookies(log, force=True)
-        tools.start_bgutil_server(log)
+        tools.start_bgutil_retry(log)
 
     def fetch(self):
         url = self.url.text().strip()
@@ -227,29 +310,72 @@ class Window(QWidget):
                 self.fetched.emit(e)
         threading.Thread(target=job, daemon=True).start()
 
-    def startup(self, update=False):
+    def hover(self):
+        if QApplication.activePopupWidget():
+            return
+        view = self.table.viewport()
+        pos = view.mapFromGlobal(QCursor.pos())
+        row = self.table.rowAt(pos.y()) if view.rect().contains(pos) and self.isActiveWindow() else -1
+        if row < 0:
+            self.table.clearSelection()
+        else:
+            self.table.selectRow(row)
+
+    def context_menu(self, _pos):
+        row = self.table.rowAt(self.table.viewport().mapFromGlobal(QCursor.pos()).y())
+        vid = next((v for v, r in self.rows.items() if self.table.row(r[0]) == row), None)
+        if not vid:
+            return
+        path = engine._find_file_in_dl(vid)
+        menu = QMenu(self)
+        play = menu.addAction("Open video", lambda: os.startfile(path))
+        folder = menu.addAction("Open file location",
+                                lambda: subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"'))
+        play.setEnabled(bool(path))
+        folder.setEnabled(bool(path))
+        menu.exec(QCursor.pos())
+
+    def update_app(self):
+        if self.active or self.fetching:
+            self.status.setText("Wait until current tasks finish")
+            return
+        try:
+            updater.install()
+        except Exception as e:
+            log.exception("update failed")
+            self.status.setText(f"Update failed: {e}")
+            return
+        self.restart = True
+        self.quit_app()
+
+    def startup(self, update=None):
         self.fetching = True
         self.fetch_btn.setEnabled(False)
-        self.status.setText("Updating tools..." if update else "Starting...")
+        self.status.setText(f"Updating {update}..." if update else "Starting...")
 
         def job():
-            text = ""
+            text, app = "", ""
             try:
                 tools.ensure_tools_exist(log)
-                if update:
+                if update == "tools":
                     tools.action_update(force=False)
+                elif update == "ffmpeg":
+                    tools.update_ffmpeg(log, force=True)
                 tools.ensure_fresh_cookies(log, force=True)
-                tools.start_bgutil_server(log)
-                text = pending_updates()
+                tools.start_bgutil_retry(log)
+                text, app = pending_updates(), updater.newer()
             except Exception:
                 log.exception("startup failed")
-            self.ready.emit(text)
+            self.ready.emit(text, app)
         threading.Thread(target=job, daemon=True).start()
 
-    def on_ready(self, updates):
+    def on_ready(self, updates, app):
         self.fetching = False
         self.fetch_btn.setEnabled(True)
-        self.updates.setText(f"Updates available: {updates} (Settings)" if updates else "")
+        self.tools_btn.setVisible(bool(updates))
+        self.tools_btn.setToolTip(updates)
+        self.app_btn.setVisible(bool(app))
+        self.app_btn.setToolTip(f"Version {app}")
         self.status.setText("Ready")
 
     def show_cached(self):
@@ -352,12 +478,13 @@ class Window(QWidget):
         check.setData(Qt.UserRole, rec.get("upload_date") or 0)
         check.setCheckState(Qt.Unchecked if rec.get("downloaded") else Qt.Checked)
         pix = QPixmap()
-        if thumb and pix.loadFromData(thumb):
+        thumbs = self.s["thumbs"]
+        if thumbs and thumb and pix.loadFromData(thumb):
             check.setIcon(QIcon(pix))
         date = time.strftime("%d.%m.%Y", time.localtime(rec["upload_date"])) if rec.get("upload_date") else "?"
         self.table.setItem(n, 0, check)
         self.table.setItem(n, 1, QTableWidgetItem(
-            f"{rec.get('title') or vid}\n{date} · {rec.get('duration_str') or '-'}"))
+            f"{rec.get('title') or vid}{chr(10) if thumbs else '   '}{date} · {rec.get('duration_str') or '-'}"))
 
         quality = QComboBox()
         found = {(min(f["height"], f.get("width") or f["height"]), round(f.get("fps") or 30))
@@ -385,8 +512,7 @@ class Window(QWidget):
         menu.triggered.connect(label); label()
         subs.setMenu(menu)
 
-        bar = QProgressBar(value=0)
-        bar.setAlignment(Qt.AlignCenter)
+        bar = Status()
         bar.setFormat(f"Downloaded {rec.get('quality') or ''}" if rec.get("downloaded") else
                       f"Error: {rec['error']}" if rec.get("error") else "New")
         button = QPushButton("Download")
@@ -411,9 +537,10 @@ class Window(QWidget):
         if not info or info.get("live_status") in ("is_live", "is_upcoming"):
             bar.setFormat("Live/upcoming" if info else "No info")
             button.setEnabled(False)
-        for col, w in enumerate((quality, codec, subs, bar, cell), 2):
+        for col, w in enumerate((middle(quality), middle(codec), middle(subs), middle(bar), cell), 2):
             self.table.setCellWidget(n, col, w)
-        self.table.setRowHeight(n, 72)
+        self.table.setRowHeight(n, 72 if thumbs else 36)
+        self.table.setColumnWidth(0, 160 if thumbs else 30)
         self.rows[vid] = (check, quality, codec, menu, bar, button, pause, cancel)
 
     def download_selected(self):
@@ -432,6 +559,7 @@ class Window(QWidget):
         self.active.add(vid)
         self.stopped.pop(vid, None)
         button.hide(); pause.show(); cancel.show()
+        bar.set_active(True)
         bar.setValue(0); bar.setFormat("Queued")
         self.pool.submit(engine.download, *args, self.stopped, self.procs, self.progress.emit)
 
@@ -440,6 +568,7 @@ class Window(QWidget):
         bar, button, pause, cancel = self.rows[vid][4:8]
         if value < 0:
             self.active.discard(vid)
+            bar.set_active(False)
             paused = text == "Paused"
             button.show(); pause.hide()
             button.setText("Resume" if paused else "Download")
@@ -521,4 +650,9 @@ if __name__ == "__main__":
     app.commitDataRequest.connect(lambda *_: setattr(window, "quitting", True))  # выключение Windows
     if not ("--tray" in sys.argv and QSystemTrayIcon.isSystemTrayAvailable()):
         window.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    if window.restart:
+        server.close()
+        again = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.join(BASE, "launcher.pyw")]
+        subprocess.Popen(again, env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+    sys.exit(code)

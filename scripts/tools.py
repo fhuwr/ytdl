@@ -534,6 +534,14 @@ def update_deno(log):
         return False
 
 
+def start_bgutil_retry(log):
+    for _ in range(2):
+        if start_bgutil_server(log):
+            return True
+        stop_bgutil_server(log)
+    return False
+
+
 def ensure_fresh_cookies(log, force=False):
     """Export cookies from Firefox if missing, older than COOKIES_MAX_AGE_DAYS, or force."""
     need = force or not os.path.isfile(config.COOKIES_FILE)
@@ -544,11 +552,15 @@ def ensure_fresh_cookies(log, force=False):
             return True
         log.info("cookies.txt age %.1fd, re-exporting", age)
     else:
-        log.info("Exporting fresh cookies from Firefox...")
+        log.info("Exporting fresh cookies...")
 
     try:
         import browser_cookie3
-        cj = browser_cookie3.firefox(domain_name="youtube.com")
+        source = getattr(config, "COOKIE_SOURCE", "firefox")
+        if os.path.isfile(source):
+            shutil.copyfile(source, config.COOKIES_FILE)
+            return True
+        cj = getattr(browser_cookie3, source)(domain_name="youtube.com")
         cookies = list(cj)
         if not cookies:
             log.error("no cookies found for youtube.com")
@@ -842,13 +854,15 @@ def start_bgutil_server(log):
             if job:
                 ctypes.windll.kernel32.AssignProcessToJobObject(job, int(_BGUTIL_PROC._handle))
                 _BGUTIL_JOB = job
-        for _ in range(30):
+        for _ in range(180):  # до 90 с: после включения ПК deno стартует долго
             time.sleep(0.5)
+            if _BGUTIL_PROC.poll() is not None:
+                break
             if _is_port_open(config.BGUTIL_PORT):
                 log.info("bgutil server ready on port %d", config.BGUTIL_PORT)
                 return True
         log.warning("bgutil server did not start in time")
-        print("  [bgutil] server did not start in time (15s)")
+        print("  [bgutil] server did not start")
         try:
             with open(BGUTIL_SERVER_LOG, "r", encoding="utf-8", errors="replace") as _f:
                 _tail = _f.read()[-1500:].strip()
