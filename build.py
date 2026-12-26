@@ -8,6 +8,10 @@ WORK = ROOT / ".tmp" / "build"
 OUT = ROOT / "release" / "ytdl"
 VERSION = (SCRIPTS / "version.txt").read_text().strip()
 
+LAUNCHER = 'import os\nimport runpy\nimport sys\n\nsys.dont_write_bytecode = True\nbase = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))\nscripts = os.path.join(base, "scripts")\nsys.path.insert(0, scripts)\nrunpy.run_path(os.path.join(scripts, "gui.py"), run_name="__main__")\n'
+WORK.mkdir(parents=True, exist_ok=True)
+(WORK / "launcher.pyw").write_text(LAUNCHER, encoding="utf-8")
+
 subprocess.run([sys.executable, "-m", "pip", "install", "pyinstaller", "PySide6", "browser_cookie3"], check=True)
 
 # скрипты лежат снаружи exe, поэтому их библиотеки перечисляем для PyInstaller сами
@@ -23,7 +27,7 @@ hidden = [x for m in sorted(modules) if m.split(".")[0] not in local for x in ("
 
 subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
                 "--name", "downloader", "--distpath", str(WORK / "dist"), "--workpath", str(WORK / "work"),
-                "--specpath", str(WORK), *hidden, str(ROOT / "launcher.pyw")], check=True)
+                "--specpath", str(WORK), *hidden, str(WORK / "launcher.pyw")], check=True)
 
 exe = WORK / "dist" / ("downloader.exe" if os.name == "nt" else "downloader")
 shutil.rmtree(OUT, ignore_errors=True)

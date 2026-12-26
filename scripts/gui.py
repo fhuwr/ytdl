@@ -27,7 +27,7 @@ log = tools.get_logger("gui")
 SETTINGS = os.path.join(config.DB_DIR, "gui_settings.json")
 DEFAULTS = {"folder": config.DL_DIR, "parallel": 2, "quality": 1080, "codec": "Auto", "subs": "en,ru",
             "prefix": "%y%m%d_", "created": True, "modified": True, "newest": True, "tray": True, "autostart": False,
-            "thumbs": True, "playlist": "", "cookies": "firefox"}
+            "thumbs": True, "playlist": "", "cookies": "firefox", "container": "mkv", "dblclick": "Do nothing"}
 WINDOW_FILE = os.path.join(config.DB_DIR, "gui_window.json")
 QUALITIES = [2160, 1440, 1080, 720, 480, 360]
 
@@ -69,15 +69,27 @@ class Status(QStackedWidget):
     """Текст, а во время загрузки полоса прогресса."""
     def __init__(self):
         super().__init__()
-        self.label, self.bar = QLabel(alignment=Qt.AlignCenter), QProgressBar(alignment=Qt.AlignCenter)
+        self.label = QLabel(alignment=Qt.AlignCenter)
+        self.stage, self.bar = QLabel(alignment=Qt.AlignCenter), QProgressBar(alignment=Qt.AlignCenter)
+        self.bar.setFixedHeight(15)
+        self.bar.setTextVisible(False)  # проценты пишутся в верхней строке
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(4, 0, 4, 0)
+        box.setSpacing(2)
+        box.addStretch()
+        box.addWidget(self.stage)
+        box.addWidget(self.bar)
+        box.addStretch()
         self.addWidget(self.label)
-        self.addWidget(self.bar)
+        self.addWidget(page)
 
     def setFormat(self, text):
-        self.label.setText(text.replace(" %p%", ""))
-        self.bar.setFormat(text)
+        text = text.replace(" %p%", "")
+        self.label.setText(text)
+        self.stage.setText(text)
 
-    def format(self): return self.bar.format()
+    def format(self): return self.label.text()
     def setValue(self, value): self.bar.setValue(value)
     def value(self): return self.bar.value()
     def set_active(self, on): self.setCurrentIndex(int(on))
@@ -124,7 +136,7 @@ class Stream:
 
 
 class Settings(QDialog):
-    def __init__(self, parent, s):
+    def __init__(self, parent, s, busy=False):
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.resize(460, 0)
@@ -138,13 +150,19 @@ class Settings(QDialog):
         self.quality = QComboBox(); self.quality.addItems([str(q) for q in QUALITIES])
         self.quality.setCurrentText(str(s["quality"]))
         self.codec = QComboBox(); self.codec.addItems(["Auto", *CODECS]); self.codec.setCurrentText(s["codec"])
+        self.container = QComboBox()
+        self.container.addItems(["mkv", "mp4"])
+        self.container.setCurrentText(s["container"])
+        self.dblclick = QComboBox()
+        self.dblclick.addItems(["Do nothing", "Open video", "Open file location"])
+        self.dblclick.setCurrentText(s["dblclick"])
         self.subs, self.prefix = QLineEdit(s["subs"]), QLineEdit(s["prefix"])
         self.created = QCheckBox("Set creation date to upload date", checked=s["created"])
         self.modified = QCheckBox("Set modification date to upload date", checked=s["modified"])
         self.newest = QCheckBox("Newest videos first", checked=s["newest"])
         form.addRow("Download folder", row)
         for name, w in (("Parallel downloads", self.parallel), ("Max quality (p)", self.quality),
-                        ("Preferred codec", self.codec), ("Subtitle languages", self.subs),
+                        ("Preferred codec", self.codec), ("Container", self.container), ("Double-click on title", self.dblclick), ("Subtitle languages", self.subs),
                         ("File name prefix", self.prefix)):
             form.addRow(name, w)
         form.addRow(QLabel("Prefix: %y year, %m month, %d day; empty = no prefix"))
@@ -178,6 +196,9 @@ class Settings(QDialog):
         update = QPushButton("Save and update tools")
         update.clicked.connect(lambda: self.done(2))
         form.addRow(update)
+        for b in self.findChildren(QPushButton):
+            if b.text() in ("Update", "Save and update tools"):
+                b.setEnabled(not busy)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         form.addRow(buttons)
@@ -193,7 +214,8 @@ class Settings(QDialog):
                 "subs": self.subs.text(), "prefix": prefix, "created": self.created.isChecked(),
                 "modified": self.modified.isChecked(), "newest": self.newest.isChecked(),
                 "tray": self.tray.isChecked(), "autostart": self.autostart.isChecked(), "thumbs": self.thumbs.isChecked(),
-                "playlist": self.playlist.text().strip(), "cookies": self.cookies.currentText().strip() or "firefox"}
+                "playlist": self.playlist.text().strip(), "cookies": self.cookies.currentText().strip() or "firefox",
+                "container": self.container.currentText(), "dblclick": self.dblclick.currentText()}
 
 
 class Window(QWidget):
@@ -226,7 +248,6 @@ class Window(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         for col, width in ((0, 160), (2, 100), (3, 80), (4, 100), (5, 190), (6, 200)):
             self.table.setColumnWidth(col, width)
-        self.container = QComboBox(); self.container.addItems(["mkv", "mp4"])
         all_btn = QPushButton("Download selected")
         self.toggle = QPushButton("Console ▼", checkable=True)
         self.console = QPlainTextEdit(readOnly=True); self.console.setMaximumBlockCount(2000)
@@ -246,7 +267,9 @@ class Window(QWidget):
         remove = QPushButton("Remove selected")
         remove.clicked.connect(self.remove_selected)
         bottom.addWidget(remove)
-        for w in (QLabel("Container"), self.container, all_btn):
+        again_btn = QPushButton("Refresh selected")
+        again_btn.clicked.connect(self.refresh_selected)
+        for w in (again_btn, all_btn):
             bottom.addWidget(w)
         box.addLayout(top); box.addWidget(self.table); box.addLayout(bottom); box.addWidget(self.console)
 
@@ -262,6 +285,8 @@ class Window(QWidget):
         self.table.setShowGrid(False)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
         self.table.setWordWrap(False)
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        self.table.cellDoubleClicked.connect(self.open_cover)
         self.table.setItemDelegate(Rows(self.table))
         self.table.setSelectionMode(QTableWidget.NoSelection)
         self.table.setFocusPolicy(Qt.NoFocus)
@@ -270,6 +295,12 @@ class Window(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.hover)
         self.timer.start(15)
+        self.pending, self.applied, self.cycle = False, dict(self.s), 2
+        header = self.table.horizontalHeader()
+        self.master = QCheckBox(header, tristate=True)
+        self.master.setToolTip("New / all / none")
+        self.master.move(3, (header.sizeHint().height() - self.master.sizeHint().height()) // 2)
+        self.master.clicked.connect(lambda _=False: self.check_all())
         self.show_cached()
         self.startup()
 
@@ -287,21 +318,24 @@ class Window(QWidget):
             self.resize(self.width(), self.height() + (200 if on else -200))
 
     def edit_settings(self):
-        if self.active or self.fetching:
-            self.status.setText("Wait until current tasks finish"); return
-        dialog = Settings(self, self.s)
+        dialog = Settings(self, self.s, busy=bool(self.active or self.fetching))
         code = dialog.exec()
-        if code:
-            self.s = dialog.values(); apply_settings(self.s)
-            set_autostart(self.s["autostart"])
-            self.pool = ThreadPoolExecutor(self.s["parallel"])
-            with open(SETTINGS, "w", encoding="utf-8") as f:
-                json.dump(self.s, f, indent=2)
-            self.show_cached()
-            if code in (2, 3, 4):
-                self.startup({2: "tools", 3: "ffmpeg", 4: "cookies"}[code])
-            if not self.url.text():
-                self.url.setText(self.s["playlist"])
+        if not code:
+            return
+        self.s = dialog.values()
+        with open(SETTINGS, "w", encoding="utf-8") as f:
+            json.dump(self.s, f, indent=2)
+        config.COOKIE_SOURCE = self.s["cookies"]
+        set_autostart(self.s["autostart"])
+        self.apply_thumbs()
+        if not self.url.text():
+            self.url.setText(self.s["playlist"])
+        self.pending = True
+        if self.active or self.fetching:
+            self.status.setText("Saved. Some settings apply when current tasks finish")
+        self.apply_pending()
+        if code in (2, 3, 4):
+            self.startup({2: "tools", 3: "ffmpeg", 4: "cookies"}[code])
 
     def prepare(self):
         if not tools.ensure_tools_exist(log):
@@ -354,6 +388,40 @@ class Window(QWidget):
         if row != getattr(self.table, "hover_row", -1):
             self.table.hover_row = row
             view.update()
+
+    def open_cover(self, row, column):
+        if column == 1:  # двойной клик по названию
+            vid = next((v for v, r in self.rows.items() if self.table.row(r[0]) == row), None)
+            action = self.s["dblclick"]
+            if not vid or action == "Do nothing":
+                return
+            path = engine._find_file_in_dl(vid)
+            if not path:
+                self.status.setText("File not found: not downloaded or moved")
+            elif os.name == "nt" and action == "Open video":
+                os.startfile(path)
+            elif os.name == "nt":
+                subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+            return
+        view = self.table.viewport()
+        x = view.mapFromGlobal(QCursor.pos()).x() - self.table.columnViewportPosition(0)
+        vid = next((v for v, r in self.rows.items() if self.table.row(r[0]) == row), None)
+        if column != 0 or x < 30 or not vid or not self.s["thumbs"]:  # x < 30 это чекбокс
+            return
+
+        def job():
+            path = os.path.join(config.DL_TMP_DIR, "covers", vid + ".jpg")
+            try:  # для просмотра берём большую обложку, в таблице лежит маленькая
+                with urllib.request.urlopen(f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg", timeout=15) as r:
+                    data = r.read()
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(data)
+            except OSError:
+                path = os.path.join(THUMBS, vid + ".jpg")
+            if os.name == "nt" and os.path.isfile(path):
+                os.startfile(path)
+        threading.Thread(target=job, daemon=True).start()
 
     def context_menu(self, _pos):
         row = self.table.rowAt(self.table.viewport().mapFromGlobal(QCursor.pos()).y())
@@ -411,6 +479,7 @@ class Window(QWidget):
         self.app_btn.setVisible(bool(app))
         self.app_btn.setToolTip(f"Version {app}")
         self.status.setText("Ready")
+        self.apply_pending()
 
     def show_cached(self):
         self.table.setRowCount(0)
@@ -420,8 +489,58 @@ class Window(QWidget):
         if CACHE:
             self.fill([get_item(v) for v in list(CACHE)])
 
-    def refresh(self, vid):
-        if vid in self.active or self.fetching:
+    def check_all(self):
+        """По кругу: нескачанные, все, ничего."""
+        self.cycle = (self.cycle + 1) % 3
+        records = db.load_jsonl()
+        for vid, row in self.rows.items():
+            on = self.cycle == 1 or (self.cycle == 0 and not records.get(vid, {}).get("downloaded"))
+            row[0].setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.master.setCheckState((Qt.PartiallyChecked, Qt.Checked, Qt.Unchecked)[self.cycle])
+
+    def refresh_selected(self):
+        self.refresh(*[v for v, row in self.rows.items() if row[0].checkState() == Qt.Checked])
+
+    def apply_thumbs(self):
+        on = self.s["thumbs"]
+        self.table.horizontalHeaderItem(0).setText("Preview" if on else "")
+        self.table.setColumnWidth(0, 160 if on else 30)
+        for vid, row in self.rows.items():
+            pix = QPixmap(os.path.join(THUMBS, vid + ".jpg")) if on else QPixmap()
+            row[0].setIcon(QIcon() if pix.isNull() else QIcon(pix))
+            self.table.setRowHeight(self.table.row(row[0]), 72 if on else 44)
+
+    def apply_pending(self):
+        """Применяет отложенные настройки, когда ничего не выполняется."""
+        if not self.pending or self.active or self.fetching:
+            return
+        self.pending = False
+        old, self.applied = self.applied, dict(self.s)
+        apply_settings(self.s)
+        self.pool = ThreadPoolExecutor(self.s["parallel"])
+        if all(old[k] == self.s[k] for k in ("newest", "quality", "codec", "subs")):
+            return
+        saved = {v: (r[0].checkState(), r[5].text(), r[4].format(), r[4].value(), r[1].currentText(),
+                     r[2].currentText()) for v, r in self.rows.items()}
+        self.show_cached()
+        for vid, (check, button, text, value, quality, codec) in saved.items():
+            if vid not in self.rows:
+                continue
+            row = self.rows[vid]
+            row[0].setCheckState(check)
+            if old["quality"] == self.s["quality"]:
+                row[1].setCurrentText(quality)
+            if old["codec"] == self.s["codec"]:
+                row[2].setCurrentText(codec)
+            if button == "Resume":  # пауза переживает перестроение таблицы
+                row[5].setText(button)
+                row[7].show()
+                row[4].setValue(value)
+                row[4].setFormat(text)
+
+    def refresh(self, *vids):
+        vids = [v for v in vids if v not in self.active]
+        if not vids or self.fetching:
             return
         self.fetching = True
         self.status.setText("Refreshing...")
@@ -429,7 +548,8 @@ class Window(QWidget):
         def job():
             try:
                 self.prepare()
-                self.fetched.emit([get_item(vid, True)])
+                with ThreadPoolExecutor(4) as ex:
+                    self.fetched.emit(list(ex.map(lambda v: get_item(v, True), vids)))
             except Exception as e:
                 log.exception("refresh failed")
                 self.fetched.emit(e)
@@ -492,6 +612,7 @@ class Window(QWidget):
                 CACHE[vid] = info
         save_cache()
         self.status.setText(f"Videos in list: {len(self.rows)}")
+        self.apply_pending()
 
     def stop(self, vid, mode):
         self.stopped[vid] = mode
@@ -573,7 +694,7 @@ class Window(QWidget):
         if not info or info.get("live_status") in ("is_live", "is_upcoming"):
             bar.setFormat("Live/upcoming" if info else "No info")
             button.setEnabled(False)
-        for col, w in enumerate((middle(quality), middle(codec), middle(subs), middle(bar), cell), 2):
+        for col, w in enumerate((middle(quality), middle(codec), middle(subs), bar, cell), 2):
             self.table.setCellWidget(n, col, w)
         self.table.setRowHeight(n, 72 if thumbs else 44)
         self.table.setColumnWidth(0, 160 if thumbs else 30)
@@ -591,7 +712,7 @@ class Window(QWidget):
         if quality.currentData() is None:
             return
         args = (vid, quality.currentData(), codec.currentText(),
-                [a.data() for a in menu.actions() if a.isChecked()], self.container.currentText())
+                [a.data() for a in menu.actions() if a.isChecked()], self.s["container"])
         self.active.add(vid)
         self.stopped.pop(vid, None)
         button.hide(); pause.show(); cancel.show()
@@ -615,6 +736,7 @@ class Window(QWidget):
         bar.setValue(value)
         bar.setFormat(text)
         self.status.setText(f"Active / queued: {len(self.active)}")
+        self.apply_pending()
 
     def show_window(self):
         self.showNormal()
@@ -652,7 +774,7 @@ def set_autostart(on):
         if on:
             winreg.SetValueEx(key, "ytdl-gui", 0, winreg.REG_SZ,
                               (f'"{sys.executable}" --tray' if getattr(sys, "frozen", False)
-                               else f'"{pythonw}" "{os.path.join(BASE, "launcher.pyw")}" --tray'))
+                               else f'"{pythonw}" "{os.path.join(BASE, "scripts", "gui.py")}" --tray'))
         else:
             try:
                 winreg.DeleteValue(key, "ytdl-gui")
@@ -669,6 +791,9 @@ if __name__ == "__main__":
         sys.exit(0)
     tools.ensure_dirs()
     app.setQuitOnLastWindowClosed(False)
+    if os.name == "nt":  # скрываем папку недокачанного
+        import ctypes
+        ctypes.windll.kernel32.SetFileAttributesW(config.DL_TMP_DIR, 2)
     window = Window()
     set_autostart(window.s["autostart"])  # путь мог измениться
     server = QLocalServer()
@@ -691,6 +816,6 @@ if __name__ == "__main__":
     code = app.exec()
     if window.restart:
         server.close()
-        again = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.join(BASE, "launcher.pyw")]
+        again = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.join(BASE, "scripts", "gui.py")]
         subprocess.Popen(again, env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
     sys.exit(code)

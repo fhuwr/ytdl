@@ -15,7 +15,15 @@ import db
 log = tools.get_logger("engine")
 db_lock = threading.Lock()
 local = threading.local()  # свой обработчик вывода и процесс у каждой загрузки
-tools.OUTPUT_HOOK = lambda line: local.hook(line)
+
+
+def _output(line):
+    if line.strip() and "[download]" not in line:
+        log.debug("yt-dlp: %s", line.rstrip())  # в файл лога
+    local.hook(line)
+
+
+tools.OUTPUT_HOOK = _output
 
 
 class _Popen(subprocess.Popen):
@@ -373,7 +381,7 @@ def fetch_one(vid):
         if r.returncode == 0 and r.stdout.strip():
             info = json.loads(r.stdout.splitlines()[0])
             break
-        print(f"{vid}: no info via {client or 'default'}: {r.stderr.strip()[-300:]}")
+        log.warning(f"{vid}: no info via {client or 'default'}: {r.stderr.strip()[-300:]}")
     with db_lock:
         rec = db.load_jsonl().get(vid, {})
         if info and not rec.get("downloaded"):
@@ -447,7 +455,9 @@ def download(vid, quality, codec, subs, container, stopped, procs, report):
                         "Audio" if re.search(r"\.(f(139|140|249|250|251)[-\w]*\.\w+|m4a)\s*$", line) else "Video")
         m = re.search(r"\[download\]\s+([\d.]+)%", line)
         if m:
-            report(vid, int(float(m.group(1))), stage[0] + " %p%")
+            eta = re.search(r"ETA\s+([\d:]+)", line)
+            text = f"{stage[0]} {int(float(m.group(1)))}%" + (f" · ETA {eta.group(1)}" if eta else "")
+            report(vid, int(float(m.group(1))), text)
         elif "[Merger]" in line or "[EmbedSubtitle]" in line:
             report(vid, 100, "Processing")
     local.hook = hook
