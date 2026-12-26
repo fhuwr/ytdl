@@ -1,0 +1,8 @@
+*
+!.gitignore
+!.gitattributes
+!launcher.pyw
+!build.py
+!scripts/
+!scripts/*.py
+!scripts/version.txt
