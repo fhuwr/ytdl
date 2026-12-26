@@ -363,14 +363,17 @@ def pot_args():
 
 def fetch_one(vid):
     url = f"https://www.youtube.com/watch?v={vid}"
-    r = tools.run_ytdlp([tools.tool_paths()["yt-dlp"], "--dump-json", "--no-warnings", "--no-playlist",
-                        *pot_args(), url], capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", timeout=180)
-    info, thumb = {}, b""
-    if r.returncode == 0 and r.stdout.strip():
-        info = json.loads(r.stdout.splitlines()[0])
-    else:
-        print(r.stderr[-500:])
+    # клиенты по очереди: для части видео (например 18+) стандартные не отдают форматы
+    for client in (None, "tv_samsung", "tv_downgraded", "web_safari"):
+        extra = ["--extractor-args", f"youtube:player_client={client}"] if client else []
+        r = tools.run_ytdlp([tools.tool_paths()["yt-dlp"], "--dump-json", "--no-warnings", "--no-playlist",
+                             *pot_args(), *extra, url], capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=180)
+        info, thumb = {}, b""
+        if r.returncode == 0 and r.stdout.strip():
+            info = json.loads(r.stdout.splitlines()[0])
+            break
+        print(f"{vid}: no info via {client or 'default'}: {r.stderr.strip()[-300:]}")
     with db_lock:
         rec = db.load_jsonl().get(vid, {})
         if info and not rec.get("downloaded"):
@@ -452,7 +455,7 @@ def download(vid, quality, codec, subs, container, stopped, procs, report):
     result = "Failed, see console"
     try:
         report(vid, 0, "Starting")
-        tries = [(subs, None), (subs, "tv_downgraded"), (subs, "tv")]
+        tries = [(subs, c) for c in (None, "tv_samsung", "tv_downgraded", "tv", "web_safari")]
         if subs:
             tries.append(([], None))  # субтитры могут не отдаваться, видео важнее
         for wanted, client in tries:

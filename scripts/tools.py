@@ -539,6 +539,8 @@ def start_bgutil_retry(log):
         if start_bgutil_server(log):
             return True
         stop_bgutil_server(log)
+        # переустановка зависимостей: ломаются, например, после переноса папки
+        shutil.rmtree(os.path.join(config.BGUTIL_UNPACKED_DIR, "server", "node_modules"), ignore_errors=True)
     return False
 
 
@@ -625,6 +627,7 @@ def cookies_age_days():
 BGUTIL_SERVER_LOG = os.path.join(config.TOOLS_DIR, "bgutil_server.log")
 _BGUTIL_PROC = None
 _BGUTIL_JOB = None
+_BGUTIL_TAIL = []  # последние строки сервера
 
 
 def _is_port_open(port, host="127.0.0.1"):
@@ -840,6 +843,8 @@ def start_bgutil_server(log):
             try:
                 for line in proc.stdout:
                     stream.write(line)
+                    _BGUTIL_TAIL.append(line.rstrip())
+                    del _BGUTIL_TAIL[:-15]
             except Exception:
                 pass
             finally:
@@ -862,7 +867,7 @@ def start_bgutil_server(log):
                 log.info("bgutil server ready on port %d", config.BGUTIL_PORT)
                 return True
         log.warning("bgutil server did not start in time")
-        print("  [bgutil] server did not start")
+        print("  [bgutil] server did not start", *_BGUTIL_TAIL, sep="\n    ")
         try:
             with open(BGUTIL_SERVER_LOG, "r", encoding="utf-8", errors="replace") as _f:
                 _tail = _f.read()[-1500:].strip()

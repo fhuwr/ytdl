@@ -18,7 +18,7 @@ if missing and not getattr(sys, "frozen", False):  # первый запуск �
         sys.exit(1)
 
 from PySide6.QtCore import Qt, QSize, QTimer, Signal
-from PySide6.QtGui import QCursor, QIcon, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import *
 import config, tools, db, engine, updater
 from engine import CACHE, CODECS, THUMBS, db_lock, local, get_item, save_cache, cleanup
@@ -28,6 +28,7 @@ SETTINGS = os.path.join(config.DB_DIR, "gui_settings.json")
 DEFAULTS = {"folder": config.DL_DIR, "parallel": 2, "quality": 1080, "codec": "Auto", "subs": "en,ru",
             "prefix": "%y%m%d_", "created": True, "modified": True, "newest": True, "tray": True, "autostart": False,
             "thumbs": True, "playlist": "", "cookies": "firefox"}
+WINDOW_FILE = os.path.join(config.DB_DIR, "gui_window.json")
 QUALITIES = [2160, 1440, 1080, 720, 480, 360]
 
 
@@ -98,6 +99,22 @@ def version_line(name):
     if have and last and have != last:
         return f'{have} -> <span style="color:#2e9d40">{last}</span>'
     return f"{have or 'unknown'}  {'up to date' if have and last else ''}"
+
+
+class Rows(QStyledItemDelegate):
+    """Подсветка всей строки и тонкая линия между строками."""
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.state &= ~(QStyle.State_MouseOver | QStyle.State_Selected | QStyle.State_HasFocus)
+
+    def paint(self, painter, option, index):
+        if index.row() == getattr(self.parent(), "hover_row", -1):
+            painter.fillRect(option.rect, QColor(128, 128, 128, 45))
+        super().paint(painter, option, index)
+        painter.save()
+        painter.setPen(QColor(128, 128, 128, 70))
+        painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
+        painter.restore()
 
 
 class Stream:
@@ -189,6 +206,7 @@ class Window(QWidget):
         super().__init__()
         self.setWindowTitle("ytdl")
         self.resize(1150, 560)
+        self.load_size()
         self.s = load_settings(); apply_settings(self.s)
         self.rows, self.active, self.fetching = {}, set(), False
         self.pool = ThreadPoolExecutor(self.s["parallel"])
@@ -242,15 +260,16 @@ class Window(QWidget):
         self.ready.connect(self.on_ready)
         self.url.setText(self.s["playlist"])
         self.table.setShowGrid(False)
-        self.table.verticalHeader().hide()
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        self.table.setWordWrap(False)
+        self.table.setItemDelegate(Rows(self.table))
+        self.table.setSelectionMode(QTableWidget.NoSelection)
         self.table.setFocusPolicy(Qt.NoFocus)
-        self.table.setStyleSheet("QTableWidget::item:selected{background:rgba(128,128,128,45);color:palette(text)}")
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.context_menu)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.hover)
-        self.timer.start(80)
+        self.timer.start(15)
         self.show_cached()
         self.startup()
 
@@ -287,7 +306,7 @@ class Window(QWidget):
     def prepare(self):
         if not tools.ensure_tools_exist(log):
             raise RuntimeError("tools missing, see console")
-        tools.ensure_fresh_cookies(log, force=True)
+        tools.ensure_fresh_cookies(log)
         tools.start_bgutil_retry(log)
 
     def fetch(self):
@@ -310,16 +329,31 @@ class Window(QWidget):
                 self.fetched.emit(e)
         threading.Thread(target=job, daemon=True).start()
 
+    def save_size(self):
+        size = self.normalGeometry() if self.isMaximized() else self.geometry()
+        height = size.height() - (200 if self.toggle.isChecked() else 0)
+        with open(WINDOW_FILE, "w", encoding="utf-8") as f:
+            json.dump([size.width(), height, self.isMaximized()], f)
+
+    def load_size(self):
+        try:
+            with open(WINDOW_FILE, encoding="utf-8") as f:
+                width, height, maximized = json.load(f)
+        except (OSError, ValueError):
+            return
+        self.resize(width, height)
+        if maximized:
+            self.setWindowState(Qt.WindowMaximized)
+
     def hover(self):
         if QApplication.activePopupWidget():
             return
         view = self.table.viewport()
         pos = view.mapFromGlobal(QCursor.pos())
         row = self.table.rowAt(pos.y()) if view.rect().contains(pos) and self.isActiveWindow() else -1
-        if row < 0:
-            self.table.clearSelection()
-        else:
-            self.table.selectRow(row)
+        if row != getattr(self.table, "hover_row", -1):
+            self.table.hover_row = row
+            view.update()
 
     def context_menu(self, _pos):
         row = self.table.rowAt(self.table.viewport().mapFromGlobal(QCursor.pos()).y())
@@ -381,6 +415,8 @@ class Window(QWidget):
     def show_cached(self):
         self.table.setRowCount(0)
         self.rows = {}
+        self.table.horizontalHeaderItem(0).setText("Preview" if self.s["thumbs"] else "")
+        self.table.setColumnWidth(0, 160 if self.s["thumbs"] else 30)
         if CACHE:
             self.fill([get_item(v) for v in list(CACHE)])
 
@@ -484,7 +520,7 @@ class Window(QWidget):
         date = time.strftime("%d.%m.%Y", time.localtime(rec["upload_date"])) if rec.get("upload_date") else "?"
         self.table.setItem(n, 0, check)
         self.table.setItem(n, 1, QTableWidgetItem(
-            f"{rec.get('title') or vid}{chr(10) if thumbs else '   '}{date} · {rec.get('duration_str') or '-'}"))
+            f"{rec.get('title') or vid}\n{date} · {rec.get('duration_str') or '-'}"))
 
         quality = QComboBox()
         found = {(min(f["height"], f.get("width") or f["height"]), round(f.get("fps") or 30))
@@ -539,7 +575,7 @@ class Window(QWidget):
             button.setEnabled(False)
         for col, w in enumerate((middle(quality), middle(codec), middle(subs), middle(bar), cell), 2):
             self.table.setCellWidget(n, col, w)
-        self.table.setRowHeight(n, 72 if thumbs else 36)
+        self.table.setRowHeight(n, 72 if thumbs else 44)
         self.table.setColumnWidth(0, 160 if thumbs else 30)
         self.rows[vid] = (check, quality, codec, menu, bar, button, pause, cancel)
 
@@ -591,6 +627,7 @@ class Window(QWidget):
             self.status.setText("Pause or cancel downloads before exit")
             return
         self.quitting = True
+        self.save_size()
         tools.stop_bgutil_server()
         QApplication.quit()
 
@@ -598,6 +635,7 @@ class Window(QWidget):
         if self.quitting:
             return
         event.ignore()
+        self.save_size()
         if self.s["tray"] and QSystemTrayIcon.isSystemTrayAvailable():
             self.hide()
         else:
