@@ -446,18 +446,52 @@ def cleanup(vid):
             tools._safe_remove(path)
 
 
+def save_path(vid, path):
+    with db_lock:
+        rec = db.load_jsonl().get(vid)
+        if rec:
+            rec["path"] = path
+            db.upsert_record(rec)
+
+
+def find_video(vid):
+    """Сохранённый путь, иначе поиск по [id] в папке загрузок и подпапках."""
+    with db_lock:
+        rec = db.load_jsonl().get(vid) or {}
+    if os.path.isfile(rec.get("path") or ""):
+        return rec["path"]
+    if not rec.get("downloaded"):
+        return None
+    for folder, dirs, names in os.walk(config.DL_DIR):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_backup")) and d not in ("tools", "scripts")]
+        for name in names:
+            if os.path.splitext(name)[1].lower() in config.VIDEO_EXTENSIONS and tools.extract_video_id(name) == vid:
+                path = os.path.join(folder, name)
+                save_path(vid, path)
+                return path
+    return None
+
+
 def download(vid, quality, codec, subs, container, stopped, procs, report):
     stage = ["Starting"]
+    clock = [None, 0.0]  # начало этапа и процент на тот момент
 
     def hook(line):
         if "Destination:" in line:
+            clock[0] = None
             stage[0] = ("Subtitles" if re.search(r"\.(vtt|srt|ttml)\s*$", line) else
                         "Audio" if re.search(r"\.(f(139|140|249|250|251)[-\w]*\.\w+|m4a)\s*$", line) else "Video")
         m = re.search(r"\[download\]\s+([\d.]+)%", line)
         if m:
-            eta = re.search(r"ETA\s+([\d:]+)", line)
-            text = f"{stage[0]} {int(float(m.group(1)))}%" + (f" · ETA {eta.group(1)}" if eta else "")
-            report(vid, int(float(m.group(1))), text)
+            done = float(m.group(1))
+            if clock[0] is None:  # после паузы отсчёт начинается заново
+                clock[:] = time.monotonic(), done
+            passed = time.monotonic() - clock[0]
+            text = f"{stage[0]} {int(done)}%"
+            if passed > 3 and done > clock[1]:  # по средней скорости с начала этапа
+                hours, rest = divmod(int(passed * (100 - done) / (done - clock[1])), 3600)
+                text += " · ETA " + (f"{hours}:" if hours else "") + f"{rest // 60:02d}:{rest % 60:02d}"
+            report(vid, int(done), text)
         elif "[Merger]" in line or "[EmbedSubtitle]" in line:
             report(vid, 100, "Processing")
     local.hook = hook

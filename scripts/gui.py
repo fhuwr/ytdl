@@ -223,6 +223,7 @@ class Window(QWidget):
     fetched = Signal(object)
     progress = Signal(str, int, str)
     ready = Signal(str, str)
+    found = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -303,6 +304,10 @@ class Window(QWidget):
         self.master.clicked.connect(lambda _=False: self.check_all())
         self.show_cached()
         self.startup()
+        self.found.connect(self.on_found)
+        self.app_timer = QTimer(self)
+        self.app_timer.timeout.connect(self.check_app)
+        self.app_timer.start(3600_000)  # раз в час
 
     def write(self, text):
         if re.match(r"\[download\]\s+[\d.]+%", text):
@@ -395,7 +400,7 @@ class Window(QWidget):
             action = self.s["dblclick"]
             if not vid or action == "Do nothing":
                 return
-            path = engine._find_file_in_dl(vid)
+            path = engine.find_video(vid)
             if not path:
                 self.status.setText("File not found: not downloaded or moved")
             elif os.name == "nt" and action == "Open video":
@@ -428,14 +433,29 @@ class Window(QWidget):
         vid = next((v for v, r in self.rows.items() if self.table.row(r[0]) == row), None)
         if not vid:
             return
-        path = engine._find_file_in_dl(vid)
+        path = engine.find_video(vid)
         menu = QMenu(self)
         play = menu.addAction("Open video", lambda: os.startfile(path))
         folder = menu.addAction("Open file location",
                                 lambda: subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"'))
         play.setEnabled(bool(path))
         folder.setEnabled(bool(path))
+        if not path:
+            menu.addAction("Locate file...", lambda: self.locate(vid))
         menu.exec(QCursor.pos())
+
+    def locate(self, vid):
+        path = QFileDialog.getOpenFileName(self, "Locate video", config.DL_DIR)[0]
+        if path:
+            engine.save_path(vid, path)
+
+    def check_app(self):
+        threading.Thread(target=lambda: self.found.emit(updater.newer()), daemon=True).start()
+
+    def on_found(self, version):
+        if version:
+            self.app_btn.setToolTip(f"Version {version}")
+            self.app_btn.show()
 
     def update_app(self):
         if self.active or self.fetching:
@@ -465,7 +485,8 @@ class Window(QWidget):
                     tools.update_ffmpeg(log, force=True)
                 tools.ensure_fresh_cookies(log, force=True)
                 tools.start_bgutil_retry(log)
-                text, app = pending_updates(), updater.newer()
+                app = updater.newer()  # не зависит от проверки инструментов
+                text = pending_updates()
             except Exception:
                 log.exception("startup failed")
             self.ready.emit(text, app)
