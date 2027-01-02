@@ -19,7 +19,7 @@ if missing and not getattr(sys, "frozen", False):  # первый запуск �
 
 from PySide6.QtCore import Qt, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap, QTextCursor
-from PySide6.QtWidgets import *
+from PySide6.QtWidgets import *  # в том числе QGridLayout
 import config, tools, db, engine, updater
 try:
     import server  # старому exe нужна пересборка
@@ -32,7 +32,8 @@ SETTINGS = os.path.join(config.DB_DIR, "gui_settings.json")
 DEFAULTS = {"folder": config.DL_DIR, "parallel": 2, "quality": 1080, "codec": "Auto", "subs": "en,ru",
             "prefix": "%y%m%d_", "created": True, "modified": True, "newest": True, "tray": True, "autostart": False,
             "thumbs": True, "playlist": "", "cookies": "firefox", "container": "mkv", "dblclick": "Do nothing", "ext": "Download",
-            "sort": "date", "hidden": [], "subs_on": True}
+            "sort": "date", "hidden": [], "subs_on": True,
+            "hide_on": False, "hide_days": 30, "h_thumbs": 72, "h_plain": 44}
 COLUMNS = {2: "Date", 3: "Duration", 4: "Quality", 5: "Codec", 6: "Subtitles", 7: "Status", 8: "Buttons"}
 WINDOW_FILE = os.path.join(config.DB_DIR, "gui_window.json")
 QUALITIES = [2160, 1440, 1080, 720, 480, 360]
@@ -189,6 +190,19 @@ class Settings(QDialog):
         form.addRow("Subtitles", subs)
         form.addRow("File name prefix", self.prefix)
         form.addRow(QLabel("Prefix: %y year, %m month, %d day; empty = no prefix"))
+        self.hide_on = QCheckBox(checked=s["hide_on"])
+        self.hide_days = QSpinBox(minimum=0, maximum=3650, value=s["hide_days"], suffix=" days")
+        self.hide_days.setEnabled(s["hide_on"])
+        self.hide_on.toggled.connect(self.hide_days.setEnabled)
+        hide = QHBoxLayout()
+        hide.addWidget(self.hide_on)
+        hide.addWidget(QLabel("downloaded more than"))
+        hide.addWidget(self.hide_days, 1)
+        form.addRow("Hide from list", hide)
+        self.h_thumbs = QSpinBox(minimum=46, maximum=180, value=s["h_thumbs"], suffix=" px")
+        self.h_plain = QSpinBox(minimum=40, maximum=120, value=s["h_plain"], suffix=" px")
+        form.addRow("Row height with preview", self.h_thumbs)
+        form.addRow("Row height without preview", self.h_plain)
         self.created = QCheckBox("Set creation date to upload date", checked=s["created"])
         self.modified = QCheckBox("Set modification date to upload date", checked=s["modified"])
         self.tray = QCheckBox("Close button minimizes to tray", checked=s["tray"])
@@ -248,11 +262,67 @@ class Settings(QDialog):
             prefix = DEFAULTS["prefix"]
         return {**self.s, "folder": self.folder.text() or DEFAULTS["folder"], "parallel": self.parallel.value(),
                 "quality": int(self.quality.currentText()), "codec": self.codec.currentText(),
-                "subs": self.subs.text(), "subs_on": self.subs_on.isChecked(), "prefix": prefix,
+                "subs": self.subs.text(), "subs_on": self.subs_on.isChecked(), "hide_on": self.hide_on.isChecked(),
+                "hide_days": self.hide_days.value(), "h_thumbs": self.h_thumbs.value(), "h_plain": self.h_plain.value(), "prefix": prefix,
                 "created": self.created.isChecked(), "modified": self.modified.isChecked(),
                 "tray": self.tray.isChecked(), "autostart": self.autostart.isChecked(),
                 "cookies": self.cookies.currentText().strip() or "firefox", "container": self.container.currentText(),
                 "dblclick": self.dblclick.currentText(), "ext": self.ext.currentText()}
+
+
+def details_panel(vid):
+    rec = db.load_jsonl().get(vid, {})
+    path = engine.find_video(vid) or ""
+    url = f"https://www.youtube.com/watch?v={vid}"
+
+    def esc(value):
+        return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def date(value):
+        return time.strftime("%d.%m.%Y %H:%M", time.localtime(value)) if value else ""
+
+    seconds = int(rec.get("duration") or 0)
+    hours, rest = divmod(seconds, 3600)
+    length = (f"{hours}:" if hours else "") + f"{rest // 60:02d}:{rest % 60:02d}" if seconds else ""
+    ratio = rec.get("aspect_ratio")
+    if ratio:
+        name = min(("16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "18:9"),
+                   key=lambda x: abs(int(x.split(":")[0]) / int(x.split(":")[1]) - ratio))
+        a, b = map(int, name.split(":"))
+        ratio = f"{name} ({ratio})" if abs(a / b - ratio) < 0.05 else ratio
+    size = rec.get("size_mb")
+    if size:
+        size = f"{size / 1024:.2f} GB" if size >= 1024 else f"{size} MB"
+    left = (("video link", f'<a href="{url}">{url}</a>'), ("video title", esc(rec.get("title") or "")),
+            ("video id", vid), ("channel name", esc(rec.get("channel_name") or "")),
+            ("channel id", esc(rec.get("channel_id") or "")), ("upload date", date(rec.get("upload_date"))),
+            ("duration", length), ("aspect ratio", ratio), ("live status", rec.get("live_status")))
+    right = (("file path", f'<a href="file">{esc(path)}</a>' if path else ""), ("size", size),
+             ("quality", rec.get("quality")), ("subs", ", ".join(rec.get("subs") or [])),
+             ("downloaded at", date(rec.get("downloaded_at"))),
+             ("error", f'<span style="color:#e53935">{esc(rec["error"])}</span>' if rec.get("error") else ""))
+
+    def activate(link):
+        if os.name != "nt":
+            return
+        if link == "file":
+            subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+        else:
+            os.startfile(link)
+
+    panel = QWidget()
+    grid = QGridLayout(panel)
+    grid.setContentsMargins(40, 8, 16, 10)
+    for column, pairs in ((0, left), (2, right)):
+        for n, (name, value) in enumerate(pairs):
+            key, text = QLabel(name + ":"), QLabel(str(value) if value else "—")
+            text.setWordWrap(True)
+            text.setTextInteractionFlags(Qt.TextBrowserInteraction)
+            text.linkActivated.connect(activate)
+            grid.addWidget(key, n, column, Qt.AlignTop)
+            grid.addWidget(text, n, column + 1, Qt.AlignTop)
+        grid.setColumnStretch(column + 1, 1)
+    return panel
 
 
 class Cell(QTableWidgetItem):
@@ -281,6 +351,7 @@ class Window(QWidget):
         self.stopped, self.procs = {}, {}
         self.quitting = False
         self.restart = False
+        self.detail = None
         self.tools_btn, self.app_btn = QPushButton("Update tools"), QPushButton("Update available")
         self.app_btn.setStyleSheet("background:#2e7d32;color:white;padding:4px 10px")
         self.tools_btn.hide()
@@ -292,7 +363,7 @@ class Window(QWidget):
         self.table.setIconSize(QSize(120, 68))
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        for col, width in ((0, 160), (2, 90), (3, 80), (4, 95), (5, 75), (6, 90), (7, 180), (8, 200)):
+        for col, width in ((0, 160), (2, 90), (3, 80), (4, 95), (5, 75), (6, 90), (7, 180), (8, 235)):
             self.table.setColumnWidth(col, width)
         all_btn = QPushButton("Download selected")
         self.toggle = QPushButton("Console ▼", checkable=True)
@@ -518,11 +589,64 @@ class Window(QWidget):
         with open(SETTINGS, "w", encoding="utf-8") as f:
             json.dump(self.s, f, indent=2)
 
+    def apply_view(self):
+        """Высота строк, размер превью, скрытие старых и нумерация."""
+        thumbs = self.s["thumbs"]
+        height = self.s["h_thumbs"] if thumbs else self.s["h_plain"]
+        icon = QSize((height - 6) * 16 // 9, height - 6)
+        self.table.setIconSize(icon)
+        self.table.setColumnWidth(0, icon.width() + 40 if thumbs else 30)
+        records = db.load_jsonl()
+        limit = time.time() - self.s["hide_days"] * 86400
+        for vid, row in self.rows.items():
+            n = self.table.row(row[0])
+            rec = records.get(vid, {})
+            hide = bool(self.s["hide_on"] and vid not in self.active and rec.get("downloaded")
+                        and rec.get("downloaded_at", time.time()) < limit)
+            self.table.setRowHeight(n, height)
+            self.table.setRowHidden(n, hide)
+            if hide:
+                row[0].setCheckState(Qt.Unchecked)
+        number = 0
+        for n in range(self.table.rowCount()):
+            if not self.table.isRowHidden(n):
+                number += 1
+                self.table.setVerticalHeaderItem(n, QTableWidgetItem(str(number)))
+
+    def close_details(self):
+        if not self.detail:
+            return
+        _vid, item, button = self.detail
+        self.detail = None
+        button.setText("▼")
+        self.table.removeRow(self.table.row(item))
+
+    def toggle_details(self, vid, button):
+        was = self.detail and self.detail[0]
+        self.close_details()
+        if was == vid:
+            return
+        row = self.table.row(self.rows[vid][0]) + 1
+        self.table.insertRow(row)
+        item = QTableWidgetItem()
+        self.table.setItem(row, 0, item)
+        self.table.setSpan(row, 0, 1, self.table.columnCount())
+        panel = details_panel(vid)
+        self.table.setCellWidget(row, 0, panel)
+        self.table.setVerticalHeaderItem(row, QTableWidgetItem(""))
+        width = self.table.viewport().width()
+        self.table.setRowHeight(row, max(panel.layout().totalHeightForWidth(width), panel.sizeHint().height()))
+        button.setText("▲")
+        self.detail = (vid, item, button)
+        self.table.scrollToItem(item)
+
     def sort_rows(self):
+        self.close_details()
         column = 3 if self.s["sort"] == "duration" else 2
         order = Qt.DescendingOrder if self.s["newest"] else Qt.AscendingOrder
         self.table.horizontalHeader().setSortIndicator(column, order)
         self.table.sortItems(column, order)
+        self.apply_view()
 
     def sort_by(self, column):
         key = {2: "date", 3: "duration"}.get(column)
@@ -681,7 +805,7 @@ class Window(QWidget):
 
     def show_cached(self):
         self.table.setRowCount(0)
-        self.rows = {}
+        self.rows, self.detail = {}, None
         self.table.horizontalHeaderItem(0).setText("Preview" if self.s["thumbs"] else "")
         self.table.setColumnWidth(0, 160 if self.s["thumbs"] else 30)
         if CACHE:
@@ -693,6 +817,7 @@ class Window(QWidget):
         records = db.load_jsonl()
         for vid, row in self.rows.items():
             on = self.cycle == 1 or (self.cycle == 0 and not records.get(vid, {}).get("downloaded"))
+            on = on and not self.table.isRowHidden(self.table.row(row[0]))
             row[0].setCheckState(Qt.Checked if on else Qt.Unchecked)
         self.master.setCheckState((Qt.PartiallyChecked, Qt.Checked, Qt.Unchecked)[self.cycle])
 
@@ -707,6 +832,7 @@ class Window(QWidget):
             pix = QPixmap(os.path.join(THUMBS, vid + ".jpg")) if on else QPixmap()
             row[0].setIcon(QIcon() if pix.isNull() else QIcon(pix))
             self.table.setRowHeight(self.table.row(row[0]), 72 if on else 44)
+        self.apply_view()
 
     def apply_pending(self):
         """Применяет отложенные настройки, когда ничего не выполняется."""
@@ -764,6 +890,7 @@ class Window(QWidget):
         return "db" if box.clickedButton() == both else "list" if box.clickedButton() == only else None
 
     def remove(self, vids):
+        self.close_details()
         vids = [v for v in vids if v in self.rows and v not in self.active]
         mode = vids and not self.fetching and self.ask_remove(len(vids))
         if not mode:
@@ -885,7 +1012,11 @@ class Window(QWidget):
         cell = QWidget()
         line = QHBoxLayout(cell)
         line.setContentsMargins(2, 0, 2, 0)
-        for w in (button, pause, cancel, again, delete):
+        more = QPushButton("▼")
+        more.setFixedWidth(30)
+        more.setToolTip("Details")
+        more.clicked.connect(lambda _=False, v=vid, b=more: self.toggle_details(v, b))
+        for w in (button, pause, cancel, again, delete, more):
             line.addWidget(w)
         pause.hide()
         cancel.hide()
