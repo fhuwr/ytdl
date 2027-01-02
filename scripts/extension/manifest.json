@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ytdl button",
-  "version": "0.9",
+  "version": "0.18",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5ldh4ukDE0FWvWl2y15Hfuxz+bfHrE1tiUM1nP9TXjpCr0MxitZsQTWyK0GgtLY6hqdy+7K3PhIG7CY07cvj345CnDJnsuM8GiWIYWy3rFX0E/FIGNnAyrVmE5WkCeM5sCCN8c5SdRZ/bpGpHk//PZCLwWBbtaU2Bin19nWnxI1gJUvWIZLeE8Ja77T52TYFP4JjXgS6REZETqxkzCz1CuVaURM06isGUttWF4Lipe6bUA/CnzUuPdbvK9OR9+799LokKjXjQGheCPW+gBdLHX96XNC0DIqAQdTQrAwBoD2oRq89y5x5RXXrCeLMe5w9J/VQqsVMOTOarR+j2rV9rQIDAQAB",
   "host_permissions": [
     "http://127.0.0.1/*"
@@ -15,6 +15,8 @@
         "https://www.youtube.com/*"
       ],
       "js": [
+        "filters.js",
+        "playlists.js",
         "content.js"
       ],
       "css": [

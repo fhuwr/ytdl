@@ -31,7 +31,9 @@ log = tools.get_logger("gui")
 SETTINGS = os.path.join(config.DB_DIR, "gui_settings.json")
 DEFAULTS = {"folder": config.DL_DIR, "parallel": 2, "quality": 1080, "codec": "Auto", "subs": "en,ru",
             "prefix": "%y%m%d_", "created": True, "modified": True, "newest": True, "tray": True, "autostart": False,
-            "thumbs": True, "playlist": "", "cookies": "firefox", "container": "mkv", "dblclick": "Do nothing", "ext": "Download"}
+            "thumbs": True, "playlist": "", "cookies": "firefox", "container": "mkv", "dblclick": "Do nothing", "ext": "Download",
+            "sort": "date", "hidden": [], "subs_on": True}
+COLUMNS = {2: "Date", 3: "Duration", 4: "Quality", 5: "Codec", 6: "Subtitles", 7: "Status", 8: "Buttons"}
 WINDOW_FILE = os.path.join(config.DB_DIR, "gui_window.json")
 QUALITIES = [2160, 1440, 1080, 720, 480, 360]
 
@@ -126,6 +128,8 @@ class Rows(QStyledItemDelegate):
     def paint(self, painter, option, index):
         if index.row() == getattr(self.parent(), "hover_row", -1):
             painter.fillRect(option.rect, QColor(128, 128, 128, 45))
+        if index.sibling(index.row(), 1).data(Qt.UserRole + 1):  # файла нет на месте
+            painter.fillRect(option.rect, QColor(0, 0, 0, 55))
         super().paint(painter, option, index)
         painter.save()
         painter.setPen(QColor(128, 128, 128, 70))
@@ -142,73 +146,99 @@ class Stream:
 class Settings(QDialog):
     def __init__(self, parent, s, busy=False):
         super().__init__(parent)
+        self.s = s
         self.setWindowTitle("Settings")
-        self.resize(460, 0)
+        self.resize(480, 0)
         form = QFormLayout(self)
+
+        def line(*widgets):
+            box = QHBoxLayout()
+            for i, w in enumerate(widgets):
+                box.addWidget(w, 1 if i == 0 else 0)
+            return box
+
+        def combo(items, value):
+            w = QComboBox()
+            w.addItems(items)
+            w.setCurrentText(value)
+            return w
+
         self.folder = QLineEdit(s["folder"])
         browse = QPushButton("Browse...")
         browse.clicked.connect(lambda: self.folder.setText(
             QFileDialog.getExistingDirectory(self, "Download folder", self.folder.text()) or self.folder.text()))
-        row = QHBoxLayout(); row.addWidget(self.folder); row.addWidget(browse)
         self.parallel = QSpinBox(minimum=1, maximum=5, value=s["parallel"])
-        self.quality = QComboBox(); self.quality.addItems([str(q) for q in QUALITIES])
-        self.quality.setCurrentText(str(s["quality"]))
-        self.codec = QComboBox(); self.codec.addItems(["Auto", *CODECS]); self.codec.setCurrentText(s["codec"])
-        self.container = QComboBox()
-        self.container.addItems(["mkv", "mp4"])
-        self.container.setCurrentText(s["container"])
-        self.dblclick = QComboBox()
-        self.dblclick.addItems(["Do nothing", "Open video", "Open file location"])
-        self.dblclick.setCurrentText(s["dblclick"])
-        self.ext = QComboBox()
-        self.ext.addItems(["Download", "Add to list only"])
-        self.ext.setCurrentText(s["ext"])
-        self.subs, self.prefix = QLineEdit(s["subs"]), QLineEdit(s["prefix"])
+        self.quality = combo([str(q) for q in QUALITIES], str(s["quality"]))
+        self.codec = combo(["Auto", *CODECS], s["codec"])
+        self.container = combo(["mkv", "mp4"], s["container"])
+        self.dblclick = combo(["Do nothing", "Open video", "Open file location"], s["dblclick"])
+        self.ext = combo(["Download", "Add to list only"], s["ext"])
+        self.subs_on, self.subs = QCheckBox(checked=s["subs_on"]), QLineEdit(s["subs"])
+        self.subs.setEnabled(s["subs_on"])
+        self.subs_on.toggled.connect(self.subs.setEnabled)
+        subs = QHBoxLayout()
+        subs.addWidget(self.subs_on)
+        subs.addWidget(QLabel("language"))
+        subs.addWidget(self.subs, 1)
+        self.prefix = QLineEdit(s["prefix"])
+        form.addRow("Download folder", line(self.folder, browse))
+        for name, w in (("Parallel downloads", self.parallel), ("Max quality (p)", self.quality),
+                        ("Preferred codec", self.codec), ("Container", self.container),
+                        ("Double-click on title", self.dblclick), ("Browser button", self.ext)):
+            form.addRow(name, w)
+        form.addRow("Subtitles", subs)
+        form.addRow("File name prefix", self.prefix)
+        form.addRow(QLabel("Prefix: %y year, %m month, %d day; empty = no prefix"))
         self.created = QCheckBox("Set creation date to upload date", checked=s["created"])
         self.modified = QCheckBox("Set modification date to upload date", checked=s["modified"])
-        self.newest = QCheckBox("Newest videos first", checked=s["newest"])
-        form.addRow("Download folder", row)
-        for name, w in (("Parallel downloads", self.parallel), ("Max quality (p)", self.quality),
-                        ("Preferred codec", self.codec), ("Container", self.container), ("Double-click on title", self.dblclick), ("Browser button", self.ext), ("Subtitle languages", self.subs),
-                        ("File name prefix", self.prefix)):
-            form.addRow(name, w)
-        form.addRow(QLabel("Prefix: %y year, %m month, %d day; empty = no prefix"))
         self.tray = QCheckBox("Close button minimizes to tray", checked=s["tray"])
         self.autostart = QCheckBox("Start with Windows (in tray)", checked=s["autostart"])
-        self.thumbs = QCheckBox("Show thumbnails", checked=s["thumbs"])
-        for w in (self.created, self.modified, self.newest, self.tray, self.autostart, self.thumbs):
+        for w in (self.created, self.modified, self.tray, self.autostart):
             form.addRow(w)
-        self.playlist = QLineEdit(s["playlist"])
+
+        for name in ("yt-dlp", "deno"):
+            label, button = QLabel(), QPushButton()
+            button.setEnabled(not busy)
+            self.show_version(name, label, button)
+            button.clicked.connect(lambda _=False, n=name, l=label, b=button: self.check(n, l, b))
+            form.addRow(name, line(label, button))
+        age = tools.cookies_age_days()
+        for name, text, code in (("ffmpeg", f"{tools._ffmpeg_age_days():.0f} days old", 3),
+                                 ("cookies", "missing" if age is None else f"{age:.1f} days old", 4)):
+            button = QPushButton("Update")
+            button.setEnabled(not busy)
+            button.clicked.connect(lambda _=False, c=code: self.done(c))
+            form.addRow(name, line(QLabel(text), button))
         self.cookies = QComboBox(editable=True)
         self.cookies.addItems(["firefox", "chrome", "edge", "brave", "opera", "vivaldi"])
         self.cookies.setCurrentText(s["cookies"])
         pick = QPushButton("File...")
         pick.clicked.connect(lambda: self.cookies.setCurrentText(
             QFileDialog.getOpenFileName(self, "cookies.txt", "", "*.txt")[0] or self.cookies.currentText()))
-        source = QHBoxLayout()
-        source.addWidget(self.cookies, 1)
-        source.addWidget(pick)
-        form.addRow("Default playlist", self.playlist)
-        form.addRow("Cookies from", source)
-        for name in ("yt-dlp", "deno"):
-            form.addRow(name, QLabel(version_line(name)))
-        age = tools.cookies_age_days()
-        for name, text, code in (("ffmpeg", f"{tools._ffmpeg_age_days():.0f} days old", 3),
-                                 ("cookies", "missing" if age is None else f"{age:.1f} days old", 4)):
-            line, button = QHBoxLayout(), QPushButton("Update")
-            button.clicked.connect(lambda _=False, c=code: self.done(c))
-            line.addWidget(QLabel(text), 1)
-            line.addWidget(button)
-            form.addRow(name, line)
-        update = QPushButton("Save and update tools")
-        update.clicked.connect(lambda: self.done(2))
-        form.addRow(update)
-        for b in self.findChildren(QPushButton):
-            if b.text() in ("Update", "Save and update tools"):
-                b.setEnabled(not busy)
+        form.addRow("Cookies from", line(self.cookies, pick))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def versions(self, name):
+        have = tools._normalize_version(name, tools.get_local_versions().get(name))
+        last = tools._normalize_version(name, tools.get_latest_versions(log).get(name))
+        return have, last
+
+    def show_version(self, name, label, button):
+        have, last = self.versions(name)
+        newer = bool(have and last and have != last)
+        label.setText(f'{have} -> <span style="color:#2e9d40">{last}</span>' if newer else have or "unknown")
+        button.setText("Update" if newer else "Up to date" if have and last else "Check")
+
+    def check(self, name, label, button):
+        if button.text() == "Update":
+            return self.done(2)
+        button.setText("Checking...")
+        QApplication.processEvents()
+        tools.get_latest_versions(log, force=True)
+        self.show_version(name, label, button)
 
     def values(self):
         prefix = re.sub(r'[<>:"/\\|?*]', "_", self.prefix.text())
@@ -216,13 +246,19 @@ class Settings(QDialog):
             time.strftime(prefix)
         except ValueError:
             prefix = DEFAULTS["prefix"]
-        return {"folder": self.folder.text() or DEFAULTS["folder"], "parallel": self.parallel.value(),
+        return {**self.s, "folder": self.folder.text() or DEFAULTS["folder"], "parallel": self.parallel.value(),
                 "quality": int(self.quality.currentText()), "codec": self.codec.currentText(),
-                "subs": self.subs.text(), "prefix": prefix, "created": self.created.isChecked(),
-                "modified": self.modified.isChecked(), "newest": self.newest.isChecked(),
-                "tray": self.tray.isChecked(), "autostart": self.autostart.isChecked(), "thumbs": self.thumbs.isChecked(),
-                "playlist": self.playlist.text().strip(), "cookies": self.cookies.currentText().strip() or "firefox",
-                "container": self.container.currentText(), "dblclick": self.dblclick.currentText(), "ext": self.ext.currentText()}
+                "subs": self.subs.text(), "subs_on": self.subs_on.isChecked(), "prefix": prefix,
+                "created": self.created.isChecked(), "modified": self.modified.isChecked(),
+                "tray": self.tray.isChecked(), "autostart": self.autostart.isChecked(),
+                "cookies": self.cookies.currentText().strip() or "firefox", "container": self.container.currentText(),
+                "dblclick": self.dblclick.currentText(), "ext": self.ext.currentText()}
+
+
+class Cell(QTableWidgetItem):
+    """Ячейка, которая сортируется по числу."""
+    def __lt__(self, other):
+        return (self.data(Qt.UserRole) or 0) < (other.data(Qt.UserRole) or 0)
 
 
 class Window(QWidget):
@@ -231,6 +267,7 @@ class Window(QWidget):
     progress = Signal(str, int, str)
     ready = Signal(str, str)
     found = Signal(str)
+    tools_found = Signal(str)
     external = Signal(str, bool)
 
     def __init__(self):
@@ -250,12 +287,12 @@ class Window(QWidget):
         self.app_btn.hide()
         self.url = QLineEdit(placeholderText="Video or playlist URL")
         self.fetch_btn, settings_btn = QPushButton("Get info"), QPushButton("Settings")
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(["Preview", "Title", "Quality", "Codec", "Subtitles", "Status", ""])
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(["Preview", "Title", "Date", "Duration", "Quality", "Codec", "Subtitles", "Status", ""])
         self.table.setIconSize(QSize(120, 68))
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        for col, width in ((0, 160), (2, 100), (3, 80), (4, 100), (5, 190), (6, 200)):
+        for col, width in ((0, 160), (2, 90), (3, 80), (4, 95), (5, 75), (6, 90), (7, 180), (8, 200)):
             self.table.setColumnWidth(col, width)
         all_btn = QPushButton("Download selected")
         self.toggle = QPushButton("Console ▼", checkable=True)
@@ -290,8 +327,14 @@ class Window(QWidget):
         sys.stdout = sys.stderr = Stream(self.out)
         tools.setup_logging()
         self.ready.connect(self.on_ready)
-        self.url.setText(self.s["playlist"])
         self.table.setShowGrid(False)
+        header = self.table.horizontalHeader()
+        header.setSortIndicatorShown(True)
+        header.sectionClicked.connect(self.sort_by)
+        header.setContextMenuPolicy(Qt.CustomContextMenu)
+        header.customContextMenuRequested.connect(self.header_menu)
+        for column, name in COLUMNS.items():
+            self.table.setColumnHidden(column, name in self.s["hidden"])
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
         self.table.setWordWrap(False)
         self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
@@ -313,7 +356,12 @@ class Window(QWidget):
         self.show_cached()
         self.startup()
         self.found.connect(self.on_found)
+        self.files_timer = QTimer(self)
+        self.files_timer.timeout.connect(self.mark_missing)
+        self.files_timer.start(15000)
+        self.tools_found.connect(self.on_tools)
         self.incoming, self.auto = [], set()
+        self.percent, self.errors = {}, set()  # для расширения
         self.external.connect(self.on_external)
         self.fetched.connect(lambda *_: self.next_external())
         self.ready.connect(lambda *_: self.next_external())
@@ -352,8 +400,6 @@ class Window(QWidget):
         config.COOKIE_SOURCE = self.s["cookies"]
         set_autostart(self.s["autostart"])
         self.apply_thumbs()
-        if not self.url.text():
-            self.url.setText(self.s["playlist"])
         self.pending = True
         if self.active or self.fetching:
             self.status.setText("Saved. Some settings apply when current tasks finish")
@@ -468,8 +514,64 @@ class Window(QWidget):
         if path:
             engine.save_path(vid, path)
 
+    def save_settings(self):
+        with open(SETTINGS, "w", encoding="utf-8") as f:
+            json.dump(self.s, f, indent=2)
+
+    def sort_rows(self):
+        column = 3 if self.s["sort"] == "duration" else 2
+        order = Qt.DescendingOrder if self.s["newest"] else Qt.AscendingOrder
+        self.table.horizontalHeader().setSortIndicator(column, order)
+        self.table.sortItems(column, order)
+
+    def sort_by(self, column):
+        key = {2: "date", 3: "duration"}.get(column)
+        if key:
+            self.s["newest"] = not self.s["newest"] if self.s["sort"] == key else True
+            self.s["sort"] = key
+            self.save_settings()
+            self.sort_rows()
+        else:  # стрелка остаётся на отсортированном столбце
+            self.sort_rows()
+
+    def header_menu(self, _pos):
+        menu = QMenu(self)
+        preview = menu.addAction("Preview")
+        preview.setCheckable(True)
+        preview.setChecked(self.s["thumbs"])
+        preview.toggled.connect(self.set_thumbs)
+        for column, name in COLUMNS.items():
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(name not in self.s["hidden"])
+            action.toggled.connect(lambda on, c=column, n=name: self.set_column(c, n, on))
+        menu.exec(QCursor.pos())
+
+    def set_thumbs(self, on):
+        self.s["thumbs"] = on
+        self.apply_thumbs()
+        self.save_settings()
+
+    def set_column(self, column, name, on):
+        self.table.setColumnHidden(column, not on)
+        self.s["hidden"] = [n for n in self.s["hidden"] if n != name] + ([] if on else [name])
+        self.save_settings()
+
     def check_app(self):
-        threading.Thread(target=lambda: self.found.emit(updater.newer()), daemon=True).start()
+        busy = bool(self.active or self.fetching)
+
+        def job():
+            self.found.emit(updater.newer())
+            if not busy:
+                try:
+                    self.tools_found.emit(pending_updates())
+                except Exception:
+                    log.exception("tool check failed")
+        threading.Thread(target=job, daemon=True).start()
+
+    def on_tools(self, names):
+        self.tools_btn.setVisible(bool(names))
+        self.tools_btn.setToolTip(names)
 
     def on_found(self, version):
         if version:
@@ -492,7 +594,7 @@ class Window(QWidget):
     def on_request(self, vid):
         """Вызывается из потока сервера."""
         with db_lock:
-            done = bool(db.load_jsonl().get(vid, {}).get("downloaded"))
+            done = bool(db.load_jsonl().get(vid, {}).get("downloaded")) and vid not in self.errors
         self.external.emit(vid, done)
         return "downloaded" if done else "queued" if self.s["ext"] == "Download" else "added"
 
@@ -500,9 +602,20 @@ class Window(QWidget):
         """Какие из видео уже скачаны (поток сервера)."""
         with db_lock:
             records = db.load_jsonl()
-        return [v for v in ids if records.get(v, {}).get("downloaded")]
+        queued = set(self.active) | set(self.auto) | set(self.incoming)
+        percent, errors = dict(self.percent), set(self.errors)
+        failed = [v for v in ids if v not in queued and (v in errors or (
+            records.get(v, {}).get("error") and not records[v].get("downloaded")))]
+        done = [v for v in ids if records.get(v, {}).get("downloaded") and v not in queued and v not in failed]
+        return {"done": done, "queued": [v for v in ids if v in queued], "failed": failed,
+                "progress": {v: percent[v] for v in ids if v in percent}}
 
     def on_external(self, vid, done):
+        self.errors.discard(vid)
+        row = self.rows.get(vid)
+        if row and vid not in self.active and row[1].currentData() is None:  # прошлый раз не было данных
+            self.table.removeRow(self.table.row(self.rows.pop(vid)[0]))
+            CACHE.pop(vid, None)
         if not done and self.s["ext"] == "Download":
             self.auto.add(vid)
         if vid not in self.rows and vid not in self.incoming:
@@ -529,6 +642,8 @@ class Window(QWidget):
                 self.fetched.emit([get_item(vid)])
             except Exception as e:
                 log.exception("request from browser failed")
+                self.auto.discard(vid)
+                self.errors.add(vid)
                 self.fetched.emit(e)
         threading.Thread(target=job, daemon=True).start()
 
@@ -601,7 +716,7 @@ class Window(QWidget):
         old, self.applied = self.applied, dict(self.s)
         apply_settings(self.s)
         self.pool = ThreadPoolExecutor(self.s["parallel"])
-        if all(old[k] == self.s[k] for k in ("newest", "quality", "codec", "subs")):
+        if all(old[k] == self.s[k] for k in ("quality", "codec", "subs", "subs_on")):
             return
         saved = {v: (r[0].checkState(), r[5].text(), r[4].format(), r[4].value(), r[1].currentText(),
                      r[2].currentText()) for v, r in self.rows.items()}
@@ -681,20 +796,15 @@ class Window(QWidget):
                 if vid in self.active:
                     continue
                 self.table.removeRow(self.table.row(self.rows.pop(vid)[0]))
-            date = rec.get("upload_date") or 0
-            newest = self.s["newest"]
-            n = 0
-            while n < self.table.rowCount():
-                other = self.table.item(n, 0).data(Qt.UserRole)
-                if (date > other) if newest else (date < other):
-                    break
-                n += 1
+            n = self.table.rowCount()
             self.table.insertRow(n)
             self.add_row(n, vid, info, rec, thumb)
             if info:
                 CACHE[vid] = info
+        self.sort_rows()
         save_cache()
         self.status.setText(f"Videos in list: {len(self.rows)}")
+        self.mark_missing()
         self.apply_pending()
 
     def stop(self, vid, mode):
@@ -723,8 +833,12 @@ class Window(QWidget):
             check.setIcon(QIcon(pix))
         date = time.strftime("%d.%m.%Y", time.localtime(rec["upload_date"])) if rec.get("upload_date") else "?"
         self.table.setItem(n, 0, check)
-        self.table.setItem(n, 1, QTableWidgetItem(
-            f"{rec.get('title') or vid}\n{date} · {rec.get('duration_str') or '-'}"))
+        self.table.setItem(n, 1, QTableWidgetItem(rec.get("title") or vid))
+        for column, text, key in ((2, date, rec.get("upload_date")), (3, rec.get("duration_str") or "-", rec.get("duration"))):
+            item = Cell(text)
+            item.setData(Qt.UserRole, key or 0)
+            item.setTextAlignment(Qt.AlignCenter)
+            self.table.setItem(n, column, item)
 
         quality = QComboBox()
         found = {(min(f["height"], f.get("width") or f["height"]), round(f.get("fps") or 30))
@@ -745,11 +859,12 @@ class Window(QWidget):
         subs, menu = QPushButton(), QMenu(self)
         for lang in langs:
             action = menu.addAction(lang if lang in manual else f"{lang} (auto)")
-            action.setData(lang); action.setCheckable(True); action.setChecked(lang in wanted)
+            action.setData(lang); action.setCheckable(True); action.setChecked(self.s["subs_on"] and lang in wanted)
 
         def label(*_):
             subs.setText(",".join(a.data() for a in menu.actions() if a.isChecked()) or "none")
         menu.triggered.connect(label); label()
+        menu.triggered.connect(lambda _=None, v=vid: self.subs_changed(v))
         subs.setMenu(menu)
 
         bar = Status()
@@ -777,7 +892,7 @@ class Window(QWidget):
         if not info or info.get("live_status") in ("is_live", "is_upcoming"):
             bar.setFormat("Live/upcoming" if info else "No info")
             button.setEnabled(False)
-        for col, w in enumerate((middle(quality), middle(codec), middle(subs), bar, cell), 2):
+        for col, w in enumerate((middle(quality), middle(codec), middle(subs), bar, cell), 4):
             self.table.setCellWidget(n, col, w)
         self.table.setRowHeight(n, 72 if thumbs else 44)
         self.table.setColumnWidth(0, 160 if thumbs else 30)
@@ -788,11 +903,44 @@ class Window(QWidget):
             if row[0].checkState() == Qt.Checked and row[5].isEnabled():
                 self.download(vid)
 
+    def subs_changed(self, vid):
+        """У скачанного видео новый язык превращает кнопку в «Add subs»."""
+        if vid not in self.rows or vid in self.active:
+            return
+        menu, button = self.rows[vid][3], self.rows[vid][5]
+        rec = db.load_jsonl().get(vid, {})
+        chosen = {a.data() for a in menu.actions() if a.isChecked()}
+        add = bool(rec.get("downloaded") and chosen - set(rec.get("subs", [])) and engine.find_video(vid))
+        button.setText("Add subs" if add else "Download")
+
+    def mark_missing(self):
+        """Затемняет строки скачанных видео, файлов которых нет на месте."""
+        if not self.rows or self.fetching:
+            return
+        records, ids = db.load_jsonl(), engine.existing_ids()
+        for vid, row in self.rows.items():
+            rec = records.get(vid, {})
+            missing = bool(rec.get("downloaded") and vid not in ids and not os.path.isfile(rec.get("path") or ""))
+            item = self.table.item(self.table.row(row[0]), 1)
+            if bool(item.data(Qt.UserRole + 1)) != missing:
+                item.setData(Qt.UserRole + 1, missing)
+                item.setToolTip("File not found" if missing else "")
+                self.table.viewport().update()
+
     def download(self, vid):
         if vid in self.active:
             return
         check, quality, codec, menu, bar, button, pause, cancel = self.rows[vid]
         if quality.currentData() is None:
+            return
+        if button.text() == "Add subs":
+            self.active.add(vid)
+            self.stopped.pop(vid, None)
+            button.hide(); cancel.show()
+            bar.set_active(True)
+            bar.setValue(0); bar.setFormat("Queued")
+            langs = [a.data() for a in menu.actions() if a.isChecked()]
+            self.pool.submit(engine.add_subs, vid, langs, self.stopped, self.procs, self.progress.emit)
             return
         args = (vid, quality.currentData(), codec.currentText(),
                 [a.data() for a in menu.actions() if a.isChecked()], self.s["container"])
@@ -805,6 +953,14 @@ class Window(QWidget):
 
 
     def set_progress(self, vid, value, text):
+        if value >= 0 and "%" in text:
+            self.percent[vid] = text.split(" · ")[0]  # без ETA
+        else:
+            self.percent.pop(vid, None)
+        if value < 0 and text.startswith(("Failed", "Error")):
+            self.errors.add(vid)
+        elif value < 0:
+            self.errors.discard(vid)
         bar, button, pause, cancel = self.rows[vid][4:8]
         if value < 0:
             self.active.discard(vid)

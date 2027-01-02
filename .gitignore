@@ -7,3 +7,4 @@
 !scripts/version.txt
 !scripts/extension/
 !scripts/extension/*
+!publish.py

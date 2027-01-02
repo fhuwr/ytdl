@@ -1,6 +1,76 @@
 .ytdl-btn { position: absolute; top: 6px; left: 6px; z-index: 100; padding: 4px 9px; border-radius: 6px;
   background: rgba(0,0,0,.8); color: #fff; font: 500 14px Roboto, sans-serif; cursor: pointer; white-space: nowrap; }
 .ytdl-btn:hover, .ytdl-btn.ytdl-done { background: #2e7d32; }
+.ytdl-btn.ytdl-queued { background: #1565c0; }
 #ytdl-main { position: static; background: #2e7d32; padding: 0 16px; margin-right: 8px; height: 36px;
   line-height: 36px; border-radius: 18px; flex: none; align-self: center; }
+#ytdl-main.ytdl-queued { background: #1565c0; }
 #ytdl-main.ytdl-float { position: fixed; top: auto; left: auto; right: 24px; bottom: 24px; z-index: 5000; }
+
+#ytdl-bar { position: fixed; top: 64px; right: 24px; z-index: 2000; display: flex; gap: 8px; }
+#ytdl-bar button { background: #272727; color: #fff; border: 0; border-radius: 18px; padding: 9px 16px; cursor: pointer; }
+html:not([dark]) #ytdl-bar button { background: #f2f2f2; color: #0f0f0f; }
+html.ytdl-list ytd-rich-grid-renderer { padding-top: 52px !important; }
+.ytdl-row { display: none; }
+html.ytdl-list ytd-rich-grid-row, html.ytdl-list ytd-rich-grid-row > #contents { display: contents !important; }
+html.ytdl-list ytd-rich-item-renderer { display: block !important; width: 100% !important; margin: 0 16px !important;
+  text-align: left; border-bottom: 1px solid rgba(128,128,128,.25); }
+html.ytdl-list ytd-rich-section-renderer, html.ytdl-list ytd-rich-item-renderer[is-slim-media] { display: none !important; }
+html.ytdl-list ytd-rich-item-renderer.ytdl-ready > :not(.ytdl-row) { display: none !important; }
+html.ytdl-list .ytdl-row { display: flex; width: 100%; gap: 14px; padding: 8px 0; font-family: Roboto, sans-serif; }
+.ytdl-thumb { position: relative; flex: none; height: var(--ytdl-h); aspect-ratio: 16 / 9; align-self: center; }
+.ytdl-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; }
+.ytdl-thumb span { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.8); color: #fff;
+  font-size: 12px; padding: 1px 4px; border-radius: 4px; }
+.ytdl-info { display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 6px; min-width: 0;
+  align-items: flex-start; text-align: left; }
+.ytdl-title { color: #0f0f0f; font-size: 15px; font-weight: 500; text-decoration: none; }
+.ytdl-meta, .ytdl-meta a { color: #606060; font-size: 13px; text-decoration: none; }
+html[dark] .ytdl-title { color: #f1f1f1; }
+html[dark] .ytdl-meta, html[dark] .ytdl-meta a { color: #aaa; }
+.ytdl-row .ytdl-btn { position: static; padding: 7px 14px; }
+
+.ytdl-lists { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--ytdl-rows), 34px); gap: 6px 8px;
+  align-content: center; margin-left: auto; flex: none; }
+.ytdl-lists button { display: flex; align-items: center; gap: 7px; width: 185px; padding: 0 10px; border: 1px solid transparent;
+  border-radius: 8px; cursor: pointer; background: rgba(128,128,128,.18); color: #0f0f0f; font: 500 14px Roboto, sans-serif; }
+.ytdl-lists button:hover { background: rgba(128,128,128,.35); }
+.ytdl-lists button.ytdl-in { border-color: #00a152; background: rgba(0,200,83,.22); }
+.ytdl-lists button.ytdl-in svg { color: #00a152; }
+html[dark] .ytdl-lists button { color: #f1f1f1; }
+html[dark] .ytdl-lists button.ytdl-in { border-color: #00e676; }
+html[dark] .ytdl-lists button.ytdl-in svg { color: #00e676; }
+.ytdl-lists svg { width: 20px; height: 20px; flex: none; }
+.ytdl-lists span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+#ytdl-menu { position: fixed; top: 108px; right: 24px; z-index: 2001; display: flex; flex-direction: column; gap: 8px;
+  min-width: 260px; max-height: 70vh; overflow: auto; padding: 14px 18px; border-radius: 10px; background: #fff;
+  color: #0f0f0f; box-shadow: 0 4px 24px rgba(0,0,0,.4); font: 14px Roboto, sans-serif; }
+html[dark] #ytdl-menu { background: #282828; color: #f1f1f1; }
+.ytdl-item { display: flex; gap: 10px; align-items: center; }
+.ytdl-item[draggable="true"] { cursor: grab; }
+
+.ytdl-btn.ytdl-failed, #ytdl-main.ytdl-failed { background: #c62828; }
+
+html.ytdl-list ytd-rich-item-renderer.ytdl-hidden { display: none !important; }
+.ytdl-actions { display: flex; gap: 8px; align-items: center; }
+.ytdl-filter, #ytdl-dialog button, #ytdl-menu button { border: 0; border-radius: 6px; padding: 7px 12px; cursor: pointer;
+  background: rgba(128,128,128,.22); color: inherit; font: 500 14px Roboto, sans-serif; }
+.ytdl-filter { color: #0f0f0f; }
+html[dark] .ytdl-filter { color: #f1f1f1; }
+.ytdl-filter.ytdl-active { outline: 1px solid #f9a825; }
+#ytdl-dialog { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.5); }
+.ytdl-box { display: flex; flex-direction: column; gap: 10px; width: 360px; max-height: 70vh; padding: 18px;
+  border-radius: 12px; background: #fff; color: #0f0f0f; font: 14px Roboto, sans-serif; }
+html[dark] .ytdl-box { background: #282828; color: #f1f1f1; }
+.ytdl-add, .ytdl-phrase { display: flex; gap: 6px; align-items: center; }
+.ytdl-add input { flex: 1; padding: 7px 10px; border-radius: 6px; border: 1px solid #777; background: transparent; color: inherit; }
+.ytdl-phrases { display: flex; flex-direction: column; gap: 6px; overflow: auto; }
+.ytdl-phrase span { flex: 1; overflow-wrap: anywhere; }
+.ytdl-off span { opacity: .5; text-decoration: line-through; }
+
+.ytdl-thumb { overflow: hidden; border-radius: 8px; }
+.ytdl-thumb i { position: absolute; left: 0; bottom: 0; height: 4px; background: #f00; }
+.ytdl-phrase input { flex: 1; min-width: 0; padding: 5px 8px; border-radius: 6px; border: 1px solid #777;
+  background: transparent; color: inherit; }

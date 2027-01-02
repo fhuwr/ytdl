@@ -511,6 +511,9 @@ def download(vid, quality, codec, subs, container, stopped, procs, report):
                     verify_one(vid)
                     rec = db.load_jsonl().get(vid, {})
                 if rec.get("downloaded"):
+                    rec["subs"], rec["downloaded_at"] = list(wanted), int(time.time())
+                    with db_lock:
+                        db.upsert_record(rec)
                     result = f"Done {rec.get('quality')}" + (" (no subs)" if subs and not wanted else "")
                 else:
                     result = f"Error: {rec.get('error')}"
@@ -529,4 +532,70 @@ def download(vid, quality, codec, subs, container, stopped, procs, report):
         result = "Paused" if mode == "pause" else "Cancelled"
         if mode == "cancel":
             cleanup(vid)
+    report(vid, -1, result)
+
+
+def existing_ids():
+    """ID всех видео, лежащих в папке загрузок."""
+    found = set()
+    for _folder, dirs, names in os.walk(config.DL_DIR):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_backup")) and d not in ("tools", "scripts")]
+        found.update(tools.extract_video_id(n) for n in names
+                     if os.path.splitext(n)[1].lower() in config.VIDEO_EXTENSIONS)
+    return found
+
+
+def add_subs(vid, langs, stopped, procs, report):
+    """Скачивает только субтитры и вклеивает их в готовый файл."""
+    local.hook = lambda line: None
+    local.on_proc = lambda p: procs.__setitem__(vid, p)
+    result = "Subtitles not added, see console"
+    work = os.path.join(config.DL_TMP_DIR, "subs_" + vid)
+    temp = None
+    try:
+        report(vid, 0, "Subtitles")
+        path = find_video(vid)
+        with db_lock:
+            rec = db.load_jsonl().get(vid, {})
+        new = [x for x in langs if x not in rec.get("subs", [])]
+        if not path or not new:
+            raise RuntimeError("video file not found or nothing to add")
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work)
+        tools.run_ytdlp([tools.tool_paths()["yt-dlp"], "--skip-download", "--no-warnings", "--no-playlist",
+                         "--write-subs", "--write-auto-subs", "--sub-langs", ",".join(new), *pot_args(),
+                         "-o", os.path.join(work, "sub.%(ext)s"), f"https://www.youtube.com/watch?v={vid}"],
+                        env=dict(os.environ))
+        files = {x: os.path.join(work, n) for x in new for n in os.listdir(work) if n.startswith(f"sub.{x}.")}
+        if not files or vid in stopped:
+            raise RuntimeError("no subtitles downloaded")
+        probe = subprocess.run([tools.tool_paths()["ffprobe"], "-v", "quiet", "-print_format", "json",
+                                "-show_streams", path], capture_output=True, text=True, encoding="utf-8")
+        have = sum(s.get("codec_type") == "subtitle" for s in json.loads(probe.stdout)["streams"])
+        base, ext = os.path.splitext(path)
+        temp = base + ".temp" + ext
+        cmd = [tools.tool_paths()["ffmpeg"], "-y", "-v", "error", "-i", path]
+        for sub in files.values():
+            cmd += ["-i", sub]
+        cmd += ["-map", "0"]
+        for i in range(len(files)):
+            cmd += ["-map", str(i + 1)]
+        cmd += ["-c", "copy", "-c:s", "mov_text" if ext.lower() == ".mp4" else "srt"]
+        for i, lang in enumerate(files):
+            cmd += [f"-metadata:s:s:{have + i}", "language=" + lang.split("-")[0]]
+        subprocess.run(cmd + [temp], check=True)
+        os.replace(temp, path)
+        if rec.get("upload_date"):
+            tools.set_file_times(path, rec["upload_date"])
+        rec["subs"] = rec.get("subs", []) + list(files)
+        with db_lock:
+            db.upsert_record(rec)
+        result = "Done, subtitles added: " + ",".join(files)
+    except Exception:
+        log.exception("adding subtitles failed")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        if temp and os.path.isfile(temp):
+            tools._safe_remove(temp)
+    local.on_proc = lambda p: None
     report(vid, -1, result)
