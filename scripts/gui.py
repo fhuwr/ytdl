@@ -21,13 +21,17 @@ from PySide6.QtCore import Qt, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import *
 import config, tools, db, engine, updater
+try:
+    import server  # старому exe нужна пересборка
+except ImportError:
+    server = None
 from engine import CACHE, CODECS, THUMBS, db_lock, local, get_item, save_cache, cleanup
 
 log = tools.get_logger("gui")
 SETTINGS = os.path.join(config.DB_DIR, "gui_settings.json")
 DEFAULTS = {"folder": config.DL_DIR, "parallel": 2, "quality": 1080, "codec": "Auto", "subs": "en,ru",
             "prefix": "%y%m%d_", "created": True, "modified": True, "newest": True, "tray": True, "autostart": False,
-            "thumbs": True, "playlist": "", "cookies": "firefox", "container": "mkv", "dblclick": "Do nothing"}
+            "thumbs": True, "playlist": "", "cookies": "firefox", "container": "mkv", "dblclick": "Do nothing", "ext": "Download"}
 WINDOW_FILE = os.path.join(config.DB_DIR, "gui_window.json")
 QUALITIES = [2160, 1440, 1080, 720, 480, 360]
 
@@ -156,13 +160,16 @@ class Settings(QDialog):
         self.dblclick = QComboBox()
         self.dblclick.addItems(["Do nothing", "Open video", "Open file location"])
         self.dblclick.setCurrentText(s["dblclick"])
+        self.ext = QComboBox()
+        self.ext.addItems(["Download", "Add to list only"])
+        self.ext.setCurrentText(s["ext"])
         self.subs, self.prefix = QLineEdit(s["subs"]), QLineEdit(s["prefix"])
         self.created = QCheckBox("Set creation date to upload date", checked=s["created"])
         self.modified = QCheckBox("Set modification date to upload date", checked=s["modified"])
         self.newest = QCheckBox("Newest videos first", checked=s["newest"])
         form.addRow("Download folder", row)
         for name, w in (("Parallel downloads", self.parallel), ("Max quality (p)", self.quality),
-                        ("Preferred codec", self.codec), ("Container", self.container), ("Double-click on title", self.dblclick), ("Subtitle languages", self.subs),
+                        ("Preferred codec", self.codec), ("Container", self.container), ("Double-click on title", self.dblclick), ("Browser button", self.ext), ("Subtitle languages", self.subs),
                         ("File name prefix", self.prefix)):
             form.addRow(name, w)
         form.addRow(QLabel("Prefix: %y year, %m month, %d day; empty = no prefix"))
@@ -215,7 +222,7 @@ class Settings(QDialog):
                 "modified": self.modified.isChecked(), "newest": self.newest.isChecked(),
                 "tray": self.tray.isChecked(), "autostart": self.autostart.isChecked(), "thumbs": self.thumbs.isChecked(),
                 "playlist": self.playlist.text().strip(), "cookies": self.cookies.currentText().strip() or "firefox",
-                "container": self.container.currentText(), "dblclick": self.dblclick.currentText()}
+                "container": self.container.currentText(), "dblclick": self.dblclick.currentText(), "ext": self.ext.currentText()}
 
 
 class Window(QWidget):
@@ -224,6 +231,7 @@ class Window(QWidget):
     progress = Signal(str, int, str)
     ready = Signal(str, str)
     found = Signal(str)
+    external = Signal(str, bool)
 
     def __init__(self):
         super().__init__()
@@ -305,6 +313,17 @@ class Window(QWidget):
         self.show_cached()
         self.startup()
         self.found.connect(self.on_found)
+        self.incoming, self.auto = [], set()
+        self.external.connect(self.on_external)
+        self.fetched.connect(lambda *_: self.next_external())
+        self.ready.connect(lambda *_: self.next_external())
+        try:
+            if server:
+                server.start(self.on_request, self.on_status)
+            else:
+                log.warning("browser button needs a rebuilt downloader.exe")
+        except OSError as e:
+            log.warning("browser button server not started: %s", e)
         self.app_timer = QTimer(self)
         self.app_timer.timeout.connect(self.check_app)
         self.app_timer.start(3600_000)  # раз в час
@@ -469,6 +488,49 @@ class Window(QWidget):
             return
         self.restart = True
         self.quit_app()
+
+    def on_request(self, vid):
+        """Вызывается из потока сервера."""
+        with db_lock:
+            done = bool(db.load_jsonl().get(vid, {}).get("downloaded"))
+        self.external.emit(vid, done)
+        return "downloaded" if done else "queued" if self.s["ext"] == "Download" else "added"
+
+    def on_status(self, ids):
+        """Какие из видео уже скачаны (поток сервера)."""
+        with db_lock:
+            records = db.load_jsonl()
+        return [v for v in ids if records.get(v, {}).get("downloaded")]
+
+    def on_external(self, vid, done):
+        if not done and self.s["ext"] == "Download":
+            self.auto.add(vid)
+        if vid not in self.rows and vid not in self.incoming:
+            self.incoming.append(vid)
+        self.next_external()
+
+    def next_external(self):
+        for vid in list(self.auto):
+            if vid in self.rows:
+                self.auto.discard(vid)
+                if self.rows[vid][5].isEnabled():
+                    self.download(vid)
+        while self.incoming and self.incoming[0] in self.rows:
+            self.incoming.pop(0)
+        if self.fetching or not self.incoming:
+            return
+        vid = self.incoming.pop(0)
+        self.fetching = True
+        self.status.setText("Getting info from browser...")
+
+        def job():
+            try:
+                self.prepare()
+                self.fetched.emit([get_item(vid)])
+            except Exception as e:
+                log.exception("request from browser failed")
+                self.fetched.emit(e)
+        threading.Thread(target=job, daemon=True).start()
 
     def startup(self, update=None):
         self.fetching = True

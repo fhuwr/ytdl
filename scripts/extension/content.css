@@ -1,0 +1,6 @@
+.ytdl-btn { position: absolute; top: 6px; left: 6px; z-index: 100; padding: 4px 9px; border-radius: 6px;
+  background: rgba(0,0,0,.8); color: #fff; font: 500 14px Roboto, sans-serif; cursor: pointer; white-space: nowrap; }
+.ytdl-btn:hover, .ytdl-btn.ytdl-done { background: #2e7d32; }
+#ytdl-main { position: static; background: #2e7d32; padding: 0 16px; margin-right: 8px; height: 36px;
+  line-height: 36px; border-radius: 18px; flex: none; align-self: center; }
+#ytdl-main.ytdl-float { position: fixed; top: auto; left: auto; right: 24px; bottom: 24px; z-index: 5000; }
