@@ -355,6 +355,7 @@ def verify_one(video_id):
         tools.set_file_times(final_path, ts)
     size_mb = round(os.path.getsize(final_path) / (1024 * 1024), 2)
     record["downloaded"] = True
+    record["path"] = final_path
     record["size_mb"] = size_mb
     record["quality"] = quality
     record["error"] = None
@@ -472,6 +473,30 @@ def find_video(vid):
     return None
 
 
+def subs_of(vid):
+    """Языки субтитров скачанного видео; у старых записей читаются из файла."""
+    with db_lock:
+        rec = db.load_jsonl().get(vid, {})
+    if "subs" in rec:
+        return rec["subs"]
+    path = find_video(vid)
+    if not path:
+        return []
+    try:
+        r = subprocess.run([tools.tool_paths()["ffprobe"], "-v", "quiet", "-print_format", "json", "-show_streams", path],
+                           capture_output=True, text=True, encoding="utf-8", timeout=30)
+        short = {"eng": "en", "rus": "ru", "ukr": "uk", "deu": "de", "ger": "de", "fra": "fr", "fre": "fr",
+                 "spa": "es", "jpn": "ja", "kor": "ko", "zho": "zh", "chi": "zh", "pol": "pl"}
+        rec["subs"] = [short.get(s.get("tags", {}).get("language"), s.get("tags", {}).get("language", "?"))
+                       for s in json.loads(r.stdout)["streams"] if s.get("codec_type") == "subtitle"]
+    except Exception:
+        log.exception("cannot read subtitles")
+        return []
+    with db_lock:
+        db.upsert_record(rec)
+    return rec["subs"]
+
+
 def download(vid, quality, codec, subs, container, stopped, procs, report):
     stage = ["Starting"]
     clock = [None, 0.0]  # начало этапа и процент на тот момент
@@ -494,6 +519,7 @@ def download(vid, quality, codec, subs, container, stopped, procs, report):
             report(vid, int(done), text)
         elif "[Merger]" in line or "[EmbedSubtitle]" in line:
             report(vid, 100, "Processing")
+    old_file = find_video(vid)
     local.hook = hook
     local.on_proc = lambda p: procs.__setitem__(vid, p)
     result = "Failed, see console"
@@ -514,6 +540,10 @@ def download(vid, quality, codec, subs, container, stopped, procs, report):
                     rec["subs"], rec["downloaded_at"] = list(wanted), int(time.time())
                     with db_lock:
                         db.upsert_record(rec)
+                    new_file = rec.get("path")  # при перекачке старый файл больше не нужен
+                    if old_file and new_file and os.path.isfile(new_file) and os.path.isfile(old_file) \
+                            and not os.path.samefile(old_file, new_file):
+                        tools._safe_remove(old_file)
                     result = f"Done {rec.get('quality')}" + (" (no subs)" if subs and not wanted else "")
                 else:
                     result = f"Error: {rec.get('error')}"
